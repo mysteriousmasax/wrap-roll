@@ -1,7 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarClock, Check, Clock3, Link2, MapPin, Navigation, RefreshCw, Star, Truck, UserRound } from 'lucide-react';
-import { CircleMarker, MapContainer, Polyline, TileLayer, Tooltip, useMap } from 'react-leaflet';
-import 'leaflet/dist/leaflet.css';
 import PageHeader from '../../components/layout/PageHeader';
 import { api } from '../../api/client';
 import useAuthStore from '../../store/useAuthStore';
@@ -12,27 +10,6 @@ import { hasGoogleMapsKey, loadGoogleMaps } from '../../lib/googleMaps';
 import MapLocationSearch from '../../components/maps/MapLocationSearch';
 
 const DEFAULT_CENTER = [-6.7594617, 39.2517226];
-const satelliteTileUrl = import.meta.env.VITE_SATELLITE_TILE_URL || '';
-const satelliteAttribution = import.meta.env.VITE_SATELLITE_TILE_ATTRIBUTION || 'Satellite imagery provider';
-
-function FollowTrip({ point }) {
-  const map = useMap();
-  useEffect(() => {
-    if (point) map.setView([point.latitude, point.longitude], Math.max(map.getZoom(), 15), { animate: true });
-  }, [map, point?.latitude, point?.longitude]);
-  return null;
-}
-
-function TripMapRef({ mapRef }) {
-  const map = useMap();
-  useEffect(() => {
-    mapRef.current = map;
-    return () => {
-      if (mapRef.current === map) mapRef.current = null;
-    };
-  }, [map, mapRef]);
-  return null;
-}
 
 function GoogleHybridTripMap({ trip, branchPoint }) {
   const element = useRef(null);
@@ -45,6 +22,10 @@ function GoogleHybridTripMap({ trip, branchPoint }) {
   const [error, setError] = useState('');
 
   useEffect(() => {
+    if (!hasGoogleMapsKey()) {
+      setError('Google Maps API key is not configured.');
+      return undefined;
+    }
     let active = true;
     loadGoogleMaps().then(([maps]) => {
       if (!active || !element.current) return;
@@ -61,7 +42,9 @@ function GoogleHybridTripMap({ trip, branchPoint }) {
       customerMarker.current = new maps.Marker({ map, title: 'Customer location', label: 'C' });
       trailLine.current = new maps.Polyline({ map, path: [], strokeColor: '#ae002a', strokeOpacity: 0.9, strokeWeight: 5 });
       setReady(true);
-    }).catch((mapError) => setError(mapError.message || 'Google Maps hybrid view is unavailable.'));
+    }).catch((mapError) => {
+      if (active) setError(mapError.message || 'Google Maps hybrid view is unavailable.');
+    });
     return () => {
       active = false;
       branchMarker.current?.setMap(null);
@@ -70,6 +53,13 @@ function GoogleHybridTripMap({ trip, branchPoint }) {
       mapRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    if (!ready || !mapRef.current) return;
+    const branch = { lat: branchPoint[0], lng: branchPoint[1] };
+    branchMarker.current?.setPosition(branch);
+    if (trip?.latitude == null || trip?.longitude == null) mapRef.current.setCenter(branch);
+  }, [ready, branchPoint[0], branchPoint[1], trip?.latitude, trip?.longitude]);
 
   useEffect(() => {
     if (!ready || !mapRef.current) return;
@@ -90,44 +80,23 @@ function GoogleHybridTripMap({ trip, branchPoint }) {
 
   return <div className="relative h-[min(58vh,520px)] min-h-72 overflow-hidden rounded-lg border border-outline-variant">
     <div ref={element} className="h-full w-full" />
-    <MapLocationSearch
+    {trip?.latitude == null || trip?.longitude == null
+      ? <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-white/50 text-sm font-semibold text-surface-on-variant">Choose an active order with a location update</div>
+      : <div className="absolute bottom-2 left-2 z-10 rounded bg-white/95 px-2 py-1 text-[11px] font-semibold text-surface-on shadow">Accuracy {trip.accuracy ? `${Math.round(trip.accuracy)} m` : 'unknown'} · {trip.locationAt ? new Date(trip.locationAt).toLocaleTimeString() : 'No timestamp'}</div>}
+    {ready && <MapLocationSearch
       center={{ latitude: branchPoint[0], longitude: branchPoint[1] }}
       onSelect={({ latitude, longitude }) => {
         mapRef.current?.panTo({ lat: latitude, lng: longitude });
         mapRef.current?.setZoom(16);
       }}
       className="absolute left-3 right-3 top-3 z-10 max-w-lg"
-    />
+    />}
     {error && <div className="absolute inset-0 flex items-center justify-center bg-white/90 p-5 text-sm text-red-700">{error}</div>}
   </div>;
 }
 
-function TripMap({ trip, layer, branchPoint }) {
-  const mapRef = useRef(null);
-  if (layer === 'google-hybrid' && hasGoogleMapsKey()) return <GoogleHybridTripMap trip={trip} branchPoint={branchPoint} />;
-  const point = trip?.latitude != null && trip?.longitude != null
-    ? { latitude: Number(trip.latitude), longitude: Number(trip.longitude) }
-    : null;
-  const path = (trip?.trail || []).map((entry) => [Number(entry.latitude), Number(entry.longitude)]);
-  const center = point ? [point.latitude, point.longitude] : branchPoint;
-  const satelliteReady = layer === 'satellite' && satelliteTileUrl;
-  return <div className="relative h-[min(58vh,520px)] min-h-72 overflow-hidden rounded-lg border border-outline-variant">
-    <MapContainer center={center} zoom={point ? 15 : 12} scrollWheelZoom className="h-full w-full">
-      <TileLayer attribution={satelliteReady ? satelliteAttribution : '&copy; OpenStreetMap contributors'} url={satelliteReady ? satelliteTileUrl : 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'} />
-      <TripMapRef mapRef={mapRef} />
-      <FollowTrip point={point} />
-      <CircleMarker center={branchPoint} radius={10} pathOptions={{ color: '#227653', weight: 3, fillColor: '#fff', fillOpacity: 1 }}><Tooltip permanent direction="top">Wrap &amp; Roll</Tooltip></CircleMarker>
-      {path.length > 1 && <Polyline positions={path} pathOptions={{ color: '#ae002a', weight: 5, opacity: 0.85 }} />}
-      {point && <CircleMarker center={center} radius={10} pathOptions={{ color: '#ae002a', weight: 3, fillColor: '#fff', fillOpacity: 1 }} />}
-    </MapContainer>
-    <MapLocationSearch
-      center={{ latitude: branchPoint[0], longitude: branchPoint[1] }}
-      onSelect={({ latitude, longitude }) => mapRef.current?.flyTo([latitude, longitude], 16, { duration: 0.4 })}
-      className="absolute left-3 right-3 top-3 z-[1000] max-w-lg"
-    />
-    {!point && <div className="pointer-events-none absolute inset-0 z-[500] flex items-center justify-center bg-white/50 text-sm font-semibold text-surface-on-variant">Choose an active order with a location update</div>}
-    {point && <div className="absolute bottom-2 left-2 z-[500] rounded bg-white/95 px-2 py-1 text-[11px] font-semibold text-surface-on shadow">Accuracy {trip.accuracy ? `${Math.round(trip.accuracy)} m` : 'unknown'} · {trip.locationAt ? new Date(trip.locationAt).toLocaleTimeString() : 'No timestamp'}</div>}
-  </div>;
+function TripMap({ trip, branchPoint }) {
+  return <GoogleHybridTripMap trip={trip} branchPoint={branchPoint} />;
 }
 
 function localDateTimeValue(date) {
@@ -145,7 +114,6 @@ export default function RoadsideOperationsPage() {
   const [companyTerms, setCompanyTerms] = useState([]);
   const [staff, setStaff] = useState([]);
   const [selectedOrderId, setSelectedOrderId] = useState('');
-  const [layer, setLayer] = useState('street');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -243,8 +211,8 @@ export default function RoadsideOperationsPage() {
         </div>
       </section>
       <section className="min-w-0 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-sm font-bold">Customer journey</h2><div className="flex items-center gap-2"><span className="text-xs text-surface-on-variant">Map layer</span><select value={layer} onChange={(event) => setLayer(event.target.value)} className="rounded-lg border border-outline-variant bg-white px-2 py-1.5 text-xs"><option value="street">OpenStreetMap streets</option>{hasGoogleMapsKey() && <option value="google-hybrid">Google satellite hybrid</option>}{satelliteTileUrl && <option value="satellite">Satellite tile layer</option>}</select></div></div>
-        <TripMap trip={selectedTrip} layer={layer} branchPoint={branchPoint} />
+        <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-sm font-bold">Customer journey</h2><span className="text-xs text-surface-on-variant">Google satellite hybrid</span></div>
+        <TripMap trip={selectedTrip} branchPoint={branchPoint} />
         {selectedTrip && <div className="grid gap-3 rounded-lg border border-outline-variant bg-white p-3 sm:grid-cols-2">
           <div><p className="text-xs font-bold">{selectedTrip.customer || 'Customer'} · {selectedTrip.orderNumber}</p><p className="mt-1 text-xs text-surface-on-variant">{selectedTrip.customerPhone || 'Phone unavailable'} · {selectedTrip.paymentStatus}</p><p className="mt-1 text-xs text-surface-on-variant">{selectedTrip.order?.scheduledFor ? `Handoff ${new Date(selectedTrip.order.scheduledFor).toLocaleString()}` : 'Handoff time not scheduled'}</p></div>
           <label className="text-xs font-semibold">Runner<select value={selectedTrip.runnerUserId || ''} disabled={workingId === selectedTrip.orderId} onChange={(event) => runAction(selectedTrip.orderId, () => api.assignRoadsideRunner(selectedTrip.orderId, event.target.value || null), 'Runner assignment updated.')} className="mt-1 w-full rounded-lg border border-outline-variant bg-white px-2 py-2"><option value="">Unassigned</option>{availableRunners.map((runner) => <option key={runner.userId} value={runner.userId}>{runner.name} · {runner.role}</option>)}</select></label>

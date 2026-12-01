@@ -1,30 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { CircleStop, MapPin, Navigation, Star } from 'lucide-react';
-import { CircleMarker, MapContainer, Polyline, TileLayer, useMap } from 'react-leaflet';
-import 'leaflet/dist/leaflet.css';
 import { api } from '../../api/client';
+import { hasGoogleMapsKey, loadGoogleMaps } from '../../lib/googleMaps';
 import MapLocationSearch from '../maps/MapLocationSearch';
 
 const DEFAULT_CENTER = [-6.7594617, 39.2517226];
-
-function FollowLatestPoint({ point }) {
-  const map = useMap();
-  useEffect(() => {
-    if (point) map.setView([point.latitude, point.longitude], Math.max(map.getZoom(), 15), { animate: true });
-  }, [map, point?.latitude, point?.longitude]);
-  return null;
-}
-
-function TrackingMapRef({ mapRef }) {
-  const map = useMap();
-  useEffect(() => {
-    mapRef.current = map;
-    return () => {
-      if (mapRef.current === map) mapRef.current = null;
-    };
-  }, [map, mapRef]);
-  return null;
-}
 
 export default function RoadsideTrackingPanel({ order, accessToken }) {
   const [tracking, setTracking] = useState(false);
@@ -33,14 +13,66 @@ export default function RoadsideTrackingPanel({ order, accessToken }) {
   const [notice, setNotice] = useState('');
   const [position, setPosition] = useState(null);
   const [trail, setTrail] = useState([]);
+  const [mapReady, setMapReady] = useState(false);
+  const [mapError, setMapError] = useState('');
   const [rating, setRating] = useState(0);
   const [comment, setComment] = useState('');
   const [submittedRating, setSubmittedRating] = useState(false);
   const watcher = useRef(null);
+  const mapElement = useRef(null);
   const mapRef = useRef(null);
+  const markerRef = useRef(null);
+  const trailLineRef = useRef(null);
+  const lastPositionRef = useRef('');
   const lastSentAt = useRef(0);
-  const latestPoint = position ? [position.latitude, position.longitude] : DEFAULT_CENTER;
   const isComplete = order.status === 'completed';
+
+  useEffect(() => {
+    if (!hasGoogleMapsKey()) {
+      setMapError('Google Maps API key is not configured.');
+      return undefined;
+    }
+    let active = true;
+    loadGoogleMaps().then(([maps]) => {
+      if (!active || !mapElement.current) return;
+      const map = new maps.Map(mapElement.current, {
+        center: { lat: DEFAULT_CENTER[0], lng: DEFAULT_CENTER[1] },
+        zoom: 13,
+        mapTypeId: maps.MapTypeId.HYBRID,
+        mapTypeControl: true,
+        streetViewControl: false,
+        fullscreenControl: false,
+      });
+      mapRef.current = map;
+      markerRef.current = new maps.Marker({ map, position: { lat: DEFAULT_CENTER[0], lng: DEFAULT_CENTER[1] }, title: 'Your shared location' });
+      markerRef.current.setMap(null);
+      trailLineRef.current = new maps.Polyline({ map, path: [], strokeColor: '#ae002a', strokeOpacity: 0.9, strokeWeight: 5 });
+      setMapReady(true);
+    }).catch((mapLoadError) => {
+      if (active) setMapError(mapLoadError.message || 'Google Maps could not load.');
+    });
+    return () => {
+      active = false;
+      markerRef.current?.setMap(null);
+      trailLineRef.current?.setMap(null);
+      mapRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!mapReady || !mapRef.current) return;
+    const point = position ? { lat: Number(position.latitude), lng: Number(position.longitude) } : null;
+    const path = trail.map(([latitude, longitude]) => ({ lat: Number(latitude), lng: Number(longitude) }));
+    if (point && (!path.length || path.at(-1).lat !== point.lat || path.at(-1).lng !== point.lng)) path.push(point);
+    markerRef.current?.setPosition(point);
+    markerRef.current?.setMap(point ? mapRef.current : null);
+    trailLineRef.current?.setPath(path);
+    const positionKey = point ? `${point.lat}:${point.lng}` : '';
+    if (point && lastPositionRef.current !== positionKey) {
+      mapRef.current.panTo(point);
+      lastPositionRef.current = positionKey;
+    }
+  }, [mapReady, position, trail]);
 
   useEffect(() => () => {
     if (watcher.current != null) navigator.geolocation?.clearWatch(watcher.current);
@@ -132,18 +164,18 @@ export default function RoadsideTrackingPanel({ order, accessToken }) {
       {!isComplete && <div className="p-4">
         {!tracking && <div className="mb-3 rounded-lg bg-[#fbf6ee] p-3 text-xs leading-5 text-[#554e46]">Share your live location only for this order so staff can meet you safely near the restaurant. You can stop sharing at any time. Keep this page open while driving; browser GPS may pause in the background.</div>}
         <div className="relative h-52 overflow-hidden rounded-lg border border-[#e5ded5]">
-          <MapContainer center={latestPoint} zoom={position ? 15 : 13} scrollWheelZoom={false} className="h-full w-full">
-            <TileLayer attribution="&copy; OpenStreetMap contributors" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
-            <TrackingMapRef mapRef={mapRef} />
-            <FollowLatestPoint point={position} />
-            {trail.length > 0 && <><Polyline positions={trail} pathOptions={{ color: '#ae002a', weight: 5 }} /><CircleMarker center={latestPoint} radius={8} pathOptions={{ color: '#ae002a', fillColor: '#fff', fillOpacity: 1 }} /></>}
-          </MapContainer>
-          <MapLocationSearch
+          <div ref={mapElement} className="h-full w-full" aria-label="Google satellite roadside tracking map" />
+          {mapReady && <MapLocationSearch
             center={{ latitude: DEFAULT_CENTER[0], longitude: DEFAULT_CENTER[1] }}
-            onSelect={({ latitude, longitude }) => mapRef.current?.flyTo([latitude, longitude], 16, { duration: 0.4 })}
+            onSelect={({ latitude, longitude }) => {
+              mapRef.current?.panTo({ lat: latitude, lng: longitude });
+              mapRef.current?.setZoom(16);
+            }}
             className="absolute left-2 right-2 top-2 z-[1000]"
-          />
-          {!position && <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-white/55 text-xs font-semibold text-[#554e46]"><MapPin size={15} className="mr-1 text-[#ae002a]" /> Location appears after sharing starts</div>}
+          />}
+          {!mapReady && !mapError && <div className="absolute inset-0 flex items-center justify-center bg-white/70 text-xs text-[#554e46]"><span className="mr-1 h-4 w-4 animate-spin rounded-full border-2 border-[#ae002a] border-t-transparent" /> Loading Google satellite map…</div>}
+          {mapError && <p role="alert" className="absolute inset-x-2 bottom-2 z-10 rounded-lg bg-white/95 px-3 py-2 text-xs text-red-700 shadow">Google Maps could not load: {mapError}</p>}
+          {mapReady && !position && <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-white/35 text-xs font-semibold text-[#554e46]"><MapPin size={15} className="mr-1 text-[#ae002a]" /> Location appears after sharing starts</div>}
         </div>
         {position && <p className="mt-2 text-[11px] text-[#746e67]">GPS accuracy about {Math.round(position.accuracy)} m · updated {new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</p>}
         {order.reservationStatus === 'released' && <p className="mt-2 rounded-lg bg-[#eaf5ed] p-3 text-xs font-semibold text-[#227653]">You’re near the restaurant. Our kitchen and handoff team have been alerted.</p>}

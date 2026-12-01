@@ -1,6 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CircleMarker, MapContainer, Popup, TileLayer, Tooltip, useMap } from 'react-leaflet';
-import 'leaflet/dist/leaflet.css';
 import { LoaderCircle, RefreshCw, ShoppingBag, Truck, Utensils } from 'lucide-react';
 import { api } from '../../api/client';
 import { hasGoogleMapsKey, loadGoogleMaps } from '../../lib/googleMaps';
@@ -8,27 +6,11 @@ import { useWebSocket } from '../../hooks/useWebSocket';
 import MapLocationSearch from '../../components/maps/MapLocationSearch';
 
 const DEFAULT_CENTER = { latitude: -6.7594617, longitude: 39.2517226 };
-const satelliteTileUrl = import.meta.env.VITE_SATELLITE_TILE_URL || '';
-const satelliteAttribution = import.meta.env.VITE_SATELLITE_TILE_ATTRIBUTION || 'Satellite imagery provider';
 const ORDER_TYPES = [
   { id: 'delivery', label: 'Delivery', icon: Truck, color: '#227653' },
   { id: 'dineIn', label: 'Dine-in', icon: Utensils, color: '#ae002a' },
   { id: 'takeout', label: 'Takeout / pickup', icon: ShoppingBag, color: '#d28a00' },
 ];
-
-function LeafletMapController({ mapRef, focusPoint }) {
-  const map = useMap();
-  useEffect(() => {
-    mapRef.current = map;
-    return () => {
-      if (mapRef.current === map) mapRef.current = null;
-    };
-  }, [map, mapRef]);
-  useEffect(() => {
-    if (focusPoint) map.flyTo([focusPoint.lat, focusPoint.lng], Math.max(map.getZoom(), 15), { duration: 0.4 });
-  }, [map, focusPoint]);
-  return null;
-}
 
 function createInfoContent(title, details) {
   const container = document.createElement('div');
@@ -52,10 +34,8 @@ export default function CustomerLocationsMap() {
   const [mapError, setMapError] = useState('');
   const [googleMapReady, setGoogleMapReady] = useState(false);
   const [enabledTypes, setEnabledTypes] = useState({ delivery: true, dineIn: true, takeout: true });
-  const [focusPoint, setFocusPoint] = useState(null);
   const googleElement = useRef(null);
   const googleMapRef = useRef(null);
-  const leafletMapRef = useRef(null);
   const markersRef = useRef([]);
   const infoWindowRef = useRef(null);
 
@@ -84,7 +64,10 @@ export default function CustomerLocationsMap() {
   });
 
   useEffect(() => {
-    if (!hasGoogleMapsKey()) return undefined;
+    if (!hasGoogleMapsKey()) {
+      setMapError('Google Maps API key is not configured.');
+      return undefined;
+    }
     let active = true;
     loadGoogleMaps().then(([maps]) => {
       if (!active || !googleElement.current) return;
@@ -113,7 +96,6 @@ export default function CustomerLocationsMap() {
   const restaurant = data?.restaurant || DEFAULT_CENTER;
   const totals = data?.totals || {};
   const locations = data?.locations || [];
-  const showGoogleMap = hasGoogleMapsKey() && !mapError;
 
   useEffect(() => {
     if (!googleMapReady || !googleMapRef.current) return;
@@ -163,21 +145,11 @@ export default function CustomerLocationsMap() {
 
   const selectLocation = ({ latitude, longitude }) => {
     const point = { lat: Number(latitude), lng: Number(longitude) };
-    setFocusPoint(point);
     if (googleMapRef.current) {
       googleMapRef.current.panTo(point);
       googleMapRef.current.setZoom(16);
-    } else {
-      leafletMapRef.current?.flyTo([point.lat, point.lng], 16, { duration: 0.4 });
     }
   };
-
-  const branchOrders = (type) => Number(totals[`${type}Orders`] || 0);
-  const branchCustomers = (type) => Number(totals[`${type}Customers`] || 0);
-  const branchHasVisibleOrders = (enabledTypes.dineIn && branchOrders('dineIn'))
-    || (enabledTypes.takeout && branchOrders('takeout'));
-  const branchOrderCount = (enabledTypes.dineIn ? branchOrders('dineIn') : 0)
-    + (enabledTypes.takeout ? branchOrders('takeout') : 0);
 
   return (
     <section className="space-y-4" aria-label="Customer locations map">
@@ -225,52 +197,14 @@ export default function CustomerLocationsMap() {
               </button>
             ))}
           </div>
-          <span className="text-[11px] text-[#746e67]">{googleMapReady ? 'Google satellite hybrid' : satelliteTileUrl ? 'Satellite tiles' : 'OpenStreetMap'}</span>
+          <span className="text-[11px] text-[#746e67]">Google Maps · Satellite hybrid</span>
         </div>
 
         <div className="relative h-[min(68vh,640px)] min-h-[420px]">
-          {showGoogleMap ? (
-            <div ref={googleElement} className="h-full w-full" aria-label="Satellite customer order map" />
-          ) : (
-            <MapContainer
-              key={`${restaurant.latitude}-${restaurant.longitude}`}
-              center={[Number(restaurant.latitude), Number(restaurant.longitude)]}
-              zoom={12}
-              scrollWheelZoom
-              className="h-full w-full"
-            >
-              <TileLayer
-                attribution={satelliteTileUrl ? satelliteAttribution : '&copy; OpenStreetMap contributors'}
-                url={satelliteTileUrl || 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'}
-              />
-              <LeafletMapController mapRef={leafletMapRef} focusPoint={focusPoint} />
-              {branchHasVisibleOrders && (
-                <CircleMarker center={[Number(restaurant.latitude), Number(restaurant.longitude)]} radius={13} pathOptions={{ color: '#ae002a', weight: 3, fillColor: '#fff', fillOpacity: 1 }}>
-                  <Tooltip direction="top" offset={[0, -10]}>{restaurant.label || 'Wrap & Roll'} · {branchOrderCount} orders</Tooltip>
-                  <Popup>
-                    <strong>{restaurant.label || 'Wrap & Roll restaurant'}</strong>
-                    {enabledTypes.dineIn && branchOrders('dineIn') > 0 && <p>{branchOrders('dineIn')} dine-in orders · {branchCustomers('dineIn')} customers</p>}
-                    {enabledTypes.takeout && branchOrders('takeout') > 0 && <p>{branchOrders('takeout')} takeout orders · {branchCustomers('takeout')} customers</p>}
-                  </Popup>
-                </CircleMarker>
-              )}
-              {enabledTypes.delivery && locations.map((location) => (
-                <CircleMarker key={`${location.latitude},${location.longitude}`} center={[Number(location.latitude), Number(location.longitude)]} radius={Math.min(16, 7 + Math.log2(Number(location.orders) || 1))} pathOptions={{ color: '#227653', weight: 2, fillColor: '#227653', fillOpacity: 0.72 }}>
-                  <Tooltip>{location.orders} delivery orders</Tooltip>
-                  <Popup><strong>Delivery area</strong><br />{location.orders} orders · {location.customers} customers</Popup>
-                </CircleMarker>
-              ))}
-            </MapContainer>
-          )}
-
-          <MapLocationSearch center={{ latitude: Number(restaurant.latitude), longitude: Number(restaurant.longitude) }} onSelect={selectLocation} className="absolute left-3 right-3 top-3 z-[1000] max-w-lg" />
-
-          {showGoogleMap && !googleMapReady && <div className="absolute inset-0 z-[500] flex items-center justify-center bg-white/60 text-sm text-[#746e67]"><LoaderCircle size={16} className="mr-2 animate-spin text-[#ae002a]" /> Loading satellite map…</div>}
-          {!googleMapReady && (mapError || !hasGoogleMapsKey()) && (
-            <p className="absolute bottom-3 left-3 z-[500] rounded-lg bg-white/95 px-3 py-2 text-[11px] text-[#746e67] shadow">
-              {satelliteTileUrl ? 'Satellite tiles are active.' : 'Satellite imagery needs a configured Google Maps key or satellite tile URL; showing OpenStreetMap.'}
-            </p>
-          )}
+          <div ref={googleElement} className="h-full w-full" aria-label="Google satellite customer order map" />
+          {googleMapReady && <MapLocationSearch center={{ latitude: Number(restaurant.latitude), longitude: Number(restaurant.longitude) }} onSelect={selectLocation} className="absolute left-3 right-3 top-3 z-[1000] max-w-lg" />}
+          {!mapError && !googleMapReady && <div className="absolute inset-0 z-[500] flex items-center justify-center bg-white/60 text-sm text-[#746e67]"><LoaderCircle size={16} className="mr-2 animate-spin text-[#ae002a]" /> Loading Google satellite map…</div>}
+          {mapError && <p role="alert" className="absolute inset-x-3 bottom-3 z-[500] rounded-lg bg-white/95 px-3 py-2 text-sm text-red-700 shadow">Google Maps could not load: {mapError}</p>}
           {loading && <div className="absolute bottom-3 right-3 z-[500] rounded-lg bg-white/95 px-3 py-2 text-xs text-[#746e67] shadow">Loading customer locations…</div>}
         </div>
       </div>

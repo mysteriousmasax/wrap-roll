@@ -2,40 +2,24 @@ import { useEffect, useRef, useState } from 'react';
 import { LoaderCircle, MapPin, Search } from 'lucide-react';
 import { hasGoogleMapsKey, loadGoogleMaps } from '../../lib/googleMaps';
 
-async function searchOpenStreetMap(query, center) {
-  const url = new URL('https://nominatim.openstreetmap.org/search');
-  url.search = new URLSearchParams({
-    format: 'jsonv2',
-    addressdetails: '1',
-    limit: '6',
-    'accept-language': 'en',
-    viewbox: `${center.longitude - 0.5},${center.latitude + 0.4},${center.longitude + 0.5},${center.latitude - 0.4}`,
-    bounded: '0',
-    q: query,
-  }).toString();
-  const response = await fetch(url);
-  if (!response.ok) throw new Error('Location search is temporarily unavailable.');
-  const results = await response.json();
-  return results.map((result) => ({
-    id: String(result.place_id),
-    label: result.name || result.display_name,
-    detail: result.name ? result.display_name : '',
-    latitude: Number(result.lat),
-    longitude: Number(result.lon),
-  })).filter((result) => Number.isFinite(result.latitude) && Number.isFinite(result.longitude));
-}
-
 export default function MapLocationSearch({
   center,
   onSelect,
   placeholder = 'Search shops, malls, roads or any place',
   className = '',
+  value: controlledValue,
+  onQueryChange,
 }) {
-  const [query, setQuery] = useState('');
+  const [draftQuery, setDraftQuery] = useState('');
   const [suggestions, setSuggestions] = useState([]);
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState('');
   const requestRef = useRef(0);
+  const query = controlledValue === undefined ? draftQuery : controlledValue;
+  const updateQuery = (nextQuery) => {
+    if (controlledValue === undefined) setDraftQuery(nextQuery);
+    onQueryChange?.(nextQuery);
+  };
 
   useEffect(() => {
     const trimmedQuery = query.trim();
@@ -46,53 +30,45 @@ export default function MapLocationSearch({
       setSearching(false);
       return undefined;
     }
+    if (!hasGoogleMapsKey()) {
+      setError('Google Maps API key is not configured.');
+      setSearching(false);
+      return undefined;
+    }
 
     const timer = window.setTimeout(async () => {
       setSearching(true);
-      let googleError = null;
-      if (hasGoogleMapsKey()) {
-        try {
-          await loadGoogleMaps();
-          if (requestId !== requestRef.current) return;
-          const service = new window.google.maps.places.AutocompleteService();
-          const results = await new Promise((resolve, reject) => {
-            service.getPlacePredictions({
-              input: trimmedQuery,
-              componentRestrictions: { country: 'tz' },
-              locationBias: {
-                center: { lat: center.latitude, lng: center.longitude },
-                radius: 50000,
-              },
-            }, (places, status) => {
-              const placesLibrary = window.google.maps.places;
-              if (status === placesLibrary.PlacesServiceStatus.OK) resolve(places || []);
-              else if (status === placesLibrary.PlacesServiceStatus.ZERO_RESULTS) resolve([]);
-              else reject(new Error('Google place search is unavailable.'));
-            });
-          });
-          if (requestId !== requestRef.current) return;
-          if (results.length) {
-            setSuggestions(results.map((result) => ({
-              id: result.place_id,
-              label: result.structured_formatting?.main_text || result.description,
-              detail: result.structured_formatting?.secondary_text || '',
-              placeId: result.place_id,
-            })));
-            setSearching(false);
-            return;
-          }
-        } catch (searchError) {
-          googleError = searchError;
-        }
-      }
-
       try {
-        const results = await searchOpenStreetMap(trimmedQuery, center);
-        if (requestId === requestRef.current) setSuggestions(results);
+        await loadGoogleMaps();
+        if (requestId !== requestRef.current) return;
+        const service = new window.google.maps.places.AutocompleteService();
+        const results = await new Promise((resolve, reject) => {
+          service.getPlacePredictions({
+            input: trimmedQuery,
+            componentRestrictions: { country: 'tz' },
+            locationBias: {
+              center: { lat: center.latitude, lng: center.longitude },
+              radius: 50000,
+            },
+          }, (places, status) => {
+            const placesLibrary = window.google.maps.places;
+            if (status === placesLibrary.PlacesServiceStatus.OK) resolve(places || []);
+            else if (status === placesLibrary.PlacesServiceStatus.ZERO_RESULTS) resolve([]);
+            else reject(new Error('Google place search is unavailable.'));
+          });
+        });
+        if (requestId === requestRef.current) {
+          setSuggestions(results.map((result) => ({
+            id: result.place_id,
+            label: result.structured_formatting?.main_text || result.description,
+            detail: result.structured_formatting?.secondary_text || '',
+            placeId: result.place_id,
+          })));
+        }
       } catch (searchError) {
         if (requestId === requestRef.current) {
           setSuggestions([]);
-          setError(searchError.message || googleError?.message || 'Location search is temporarily unavailable.');
+          setError(searchError.message || 'Google place search is temporarily unavailable.');
         }
       } finally {
         if (requestId === requestRef.current) setSearching(false);
@@ -104,7 +80,7 @@ export default function MapLocationSearch({
   const chooseSuggestion = async (suggestion) => {
     setError('');
     if (!suggestion.placeId) {
-      setQuery(suggestion.label);
+      updateQuery(suggestion.label);
       setSuggestions([]);
       onSelect(suggestion);
       return;
@@ -129,7 +105,7 @@ export default function MapLocationSearch({
         label: place.name || place.formatted_address || suggestion.label,
         address: place.formatted_address || suggestion.label,
       };
-      setQuery(selection.label);
+      updateQuery(selection.label);
       setSuggestions([]);
       onSelect(selection);
     } catch (selectionError) {
@@ -145,7 +121,7 @@ export default function MapLocationSearch({
       <input
         value={query}
         onChange={(event) => {
-          setQuery(event.target.value);
+          updateQuery(event.target.value);
           setSuggestions([]);
           setSearching(event.target.value.trim().length >= 2);
         }}
