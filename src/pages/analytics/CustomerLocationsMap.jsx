@@ -80,7 +80,7 @@ export default function CustomerLocationsMap() {
         fullscreenControl: true,
       });
       googleMapRef.current = map;
-      infoWindowRef.current = new maps.InfoWindow();
+      infoWindowRef.current = new window.google.maps.InfoWindow();
       setGoogleMapReady(true);
     }).catch((mapLoadError) => {
       if (active) setMapError(mapLoadError.message || 'Google satellite maps could not load.');

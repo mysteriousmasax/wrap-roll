@@ -44,9 +44,9 @@ export default function RoadsideTrackingPanel({ order, accessToken }) {
         fullscreenControl: false,
       });
       mapRef.current = map;
-      markerRef.current = new maps.Marker({ map, position: { lat: DEFAULT_CENTER[0], lng: DEFAULT_CENTER[1] }, title: 'Your shared location' });
+      markerRef.current = new window.google.maps.Marker({ map, position: { lat: DEFAULT_CENTER[0], lng: DEFAULT_CENTER[1] }, title: 'Your shared location' });
       markerRef.current.setMap(null);
-      trailLineRef.current = new maps.Polyline({ map, path: [], strokeColor: '#ae002a', strokeOpacity: 0.9, strokeWeight: 5 });
+      trailLineRef.current = new window.google.maps.Polyline({ map, path: [], strokeColor: '#ae002a', strokeOpacity: 0.9, strokeWeight: 5 });
       setMapReady(true);
     }).catch((mapLoadError) => {
       if (active) setMapError(mapLoadError.message || 'Google Maps could not load.');

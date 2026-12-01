@@ -18,10 +18,10 @@ export function loadGoogleMaps() {
   return mapsPromise;
 }
 
-export function formatGooglePlace(place, fallback = '') {
+export function formatGooglePlace(place) {
   const components = place.address_components || [];
   const get = (type) => components.find((component) => component.types?.includes(type))?.long_name || '';
-  const primary = place.name || get('premise') || get('street_number') && `${get('street_number')} ${get('route')}` || get('route') || get('sublocality') || get('locality') || fallback || 'Pinned location';
+  const primary = place.name || get('premise') || get('street_number') && `${get('street_number')} ${get('route')}` || get('route') || get('sublocality') || get('locality') || place.formatted_address || 'Pinned location';
   const detail = [
     get('route') && get('route') !== primary ? get('route') : '',
     get('sublocality_level_2'),
@@ -31,7 +31,7 @@ export function formatGooglePlace(place, fallback = '') {
     get('administrative_area_level_1'),
   ].filter(Boolean).filter((part, index, parts) => parts.indexOf(part) === index && part !== primary);
   return {
-    address: [primary, ...detail].join(', ') || place.formatted_address || fallback,
+    address: [primary, ...detail].join(', ') || place.formatted_address || 'Pinned location',
     label: primary,
     detail: detail.join(', '),
     latitude: place.geometry?.location?.lat?.() ?? null,
@@ -45,7 +45,11 @@ export async function reverseGoogleGeocode(latitude, longitude) {
   const result = await new Geocoder().geocode({ location: { lat: latitude, lng: longitude } });
   const place = result.results?.[0];
   if (!place) throw new Error('Location lookup failed');
-  return formatGooglePlace(place, `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`);
+  const formattedPlace = formatGooglePlace(place);
+  if (formattedPlace.address === 'Pinned location') {
+    throw new Error('Google Maps could not find a readable place name. Enter a nearby landmark or search for it.');
+  }
+  return formattedPlace;
 }
 
 export function getGoogleMapsUrl(latitude, longitude) {

@@ -38,9 +38,10 @@ function GoogleHybridTripMap({ trip, branchPoint }) {
         fullscreenControl: true,
       });
       mapRef.current = map;
-      branchMarker.current = new maps.Marker({ map, position: { lat: branchPoint[0], lng: branchPoint[1] }, title: 'Wrap & Roll pickup point', label: 'R' });
-      customerMarker.current = new maps.Marker({ map, title: 'Customer location', label: 'C' });
-      trailLine.current = new maps.Polyline({ map, path: [], strokeColor: '#ae002a', strokeOpacity: 0.9, strokeWeight: 5 });
+      branchMarker.current = new window.google.maps.Marker({ map, position: { lat: branchPoint[0], lng: branchPoint[1] }, title: 'Wrap & Roll pickup point', label: 'R' });
+      customerMarker.current = new window.google.maps.Marker({ map, position: { lat: branchPoint[0], lng: branchPoint[1] }, title: 'Customer location', label: 'C' });
+      customerMarker.current.setMap(null);
+      trailLine.current = new window.google.maps.Polyline({ map, path: [], strokeColor: '#ae002a', strokeOpacity: 0.9, strokeWeight: 5 });
       setReady(true);
     }).catch((mapError) => {
       if (active) setError(mapError.message || 'Google Maps hybrid view is unavailable.');

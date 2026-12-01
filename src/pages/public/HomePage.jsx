@@ -687,14 +687,13 @@ export default function HomePage() {
     setLocating(true);
     navigator.geolocation.getCurrentPosition(
       async ({ coords }) => {
-        const coordinateAddress = `${coords.latitude.toFixed(6)}, ${coords.longitude.toFixed(6)}`;
         try {
           const result = await reverseGoogleGeocode(coords.latitude, coords.longitude);
-          setDeliveryAddress(result.address || coordinateAddress);
+          setDeliveryAddress(result.address);
           setDeliveryCoordinates({ latitude: coords.latitude, longitude: coords.longitude });
-        } catch {
-          setDeliveryAddress(coordinateAddress);
-          setDeliveryCoordinates({ latitude: coords.latitude, longitude: coords.longitude });
+          setOrderStatus('');
+        } catch (error) {
+          setOrderStatus(error.message || 'GPS could not find a readable place name. Enter a nearby landmark instead.');
         } finally {
           setLocating(false);
         }
@@ -1364,7 +1363,7 @@ export default function HomePage() {
                   {!tableContext && <label className="block text-[11px] font-semibold text-[#746e67]">Pickup / handoff time (optional)<input type="datetime-local" value={scheduledFor} min={new Date(Date.now() + 5 * 60 * 1000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)} onChange={(event) => setScheduledFor(event.target.value)} className="mt-1 w-full rounded-xl border border-[#ebdccb] bg-white px-3.5 py-2.5 text-xs" /></label>}
                   {tableContext && <p className="rounded-xl bg-[#fbf6ee] px-3.5 py-2.5 text-xs font-semibold text-[#746e67]">Ordering for Table {tableContext.number}. Payment is collected by your server; online payment does not close this table.</p>}
                   {!tableContext && fulfillmentMode !== 'roadside_handoff' && <div className="flex gap-2">
-                    <input required={!tableContext} value={deliveryAddress} onChange={(e) => setDeliveryAddress(e.target.value)} placeholder="Delivery Address or Table Number" className="flex-1 rounded-xl border border-[#ebdccb] bg-white px-3.5 py-2.5 text-xs focus:outline-none focus:border-[#ae002a]" />
+                    <input required={!tableContext} value={deliveryAddress} onChange={(e) => { setDeliveryAddress(e.target.value); setDeliveryCoordinates({ latitude: null, longitude: null }); }} placeholder="Delivery Address or Table Number" className="flex-1 rounded-xl border border-[#ebdccb] bg-white px-3.5 py-2.5 text-xs focus:outline-none focus:border-[#ae002a]" />
                     <button type="button" onClick={useCustomerLocation} disabled={locating} className="flex items-center gap-1 rounded-xl border border-[#ebdccb] bg-[#faeee2] px-3 py-2 text-xs font-bold text-[#ae002a]">
                       <MapPin size={13} /> {locating ? '...' : 'GPS'}
                     </button>
