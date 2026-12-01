@@ -191,7 +191,7 @@ export default function RoadsideOperationsPage() {
     {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800">{error}</div>}
     {notice && <div role="status" className="rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm font-semibold text-green-800">{notice}</div>}
     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-outline-variant">
-      <div className="flex gap-1 overflow-x-auto">{[
+      <div className="flex flex-wrap gap-1">{[
         ['trips', 'Live roadside'], ['reservations', `Reservations (${reservations.length})`], ...(canManageTerms ? [['companies', 'Company terms']] : []),
       ].map(([id, label]) => <button key={id} type="button" onClick={() => setTab(id)} className={`border-b-2 px-3 py-2.5 text-sm font-semibold ${tab === id ? 'border-primary text-primary' : 'border-transparent text-surface-on-variant hover:text-surface-on'}`}>{label}</button>)}</div>
       <button type="button" onClick={refresh} className="mb-2 inline-flex items-center gap-2 rounded-lg border border-outline-variant bg-white px-3 py-2 text-xs font-semibold"><RefreshCw size={14} /> Refresh</button>

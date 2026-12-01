@@ -292,8 +292,8 @@ export default function InventoryPage({ embedded = false }) {
 
   return (
     <div className={'inventory-page ' + (embedded ? '' : 'p-4 sm:p-6')}>
-      {!embedded && <PageHeader title="Inventory Management" subtitle="Track stock levels, suppliers, expiry dates, and storage locations" actions={<div className="flex gap-2">{scanButton}<Button size="sm" onClick={openAdd}><Plus size={14} /> Add Item</Button></div>} />}
-      {embedded && <div className="mb-4 flex justify-end gap-2">{scanButton}<Button size="sm" onClick={openAdd}><Plus size={14} /> Add Item</Button></div>}
+      {!embedded && <PageHeader title="Inventory Management" subtitle="Track stock levels, suppliers, expiry dates, and storage locations" actions={<div className="flex flex-wrap gap-2">{scanButton}<Button size="sm" onClick={openAdd}><Plus size={14} /> Add Item</Button></div>} />}
+      {embedded && <div className="mb-4 flex flex-wrap justify-end gap-2">{scanButton}<Button size="sm" onClick={openAdd}><Plus size={14} /> Add Item</Button></div>}
 
       {intakeNotice && <div className="mb-4 flex items-center justify-between rounded-xl border border-success/20 bg-success/5 p-3 text-sm text-success"><span>{intakeNotice}</span><button onClick={() => setIntakeNotice('')}><X size={16} /></button></div>}
 
@@ -304,7 +304,7 @@ export default function InventoryPage({ embedded = false }) {
         <div className="card flex items-center gap-3"><div className="flex h-10 w-10 items-center justify-center rounded-xl bg-success/10"><Truck size={19} className="text-success" /></div><div><p className="text-xs text-surface-on-variant">Stock value</p><p className="text-xl font-bold text-success">{formatCurrency(stockValue)}</p><p className="text-[10px] text-surface-on-variant">Estimated cost</p></div></div>
       </div>
 
-      <div className="mb-4 flex min-w-0 flex-col gap-3 lg:flex-row lg:items-center lg:justify-between"><div className="relative w-full shrink-0 lg:w-72"><Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-outline" /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search item, SKU, supplier..." className="input-field w-full pl-9" /></div><div className="flex min-w-0 flex-1 gap-1.5 overflow-x-auto pb-1 lg:pl-2">{categories.map((entry) => <button key={entry} onClick={() => setCategory(entry)} className={'shrink-0 whitespace-nowrap rounded-full px-2.5 py-1.5 text-[11px] font-semibold capitalize ' + (category === entry ? 'bg-primary text-white' : 'bg-white text-surface-on hover:bg-surface-container')}>{entry}</button>)}</div></div>
+      <div className="mb-4 flex min-w-0 flex-col gap-3 lg:flex-row lg:items-center lg:justify-between"><div className="relative w-full shrink-0 lg:w-72"><Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-outline" /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search item, SKU, supplier..." className="input-field w-full pl-9" /></div><div className="flex min-w-0 flex-1 flex-wrap gap-1.5 pb-1 lg:pl-2">{categories.map((entry) => <button key={entry} onClick={() => setCategory(entry)} className={'rounded-full px-2.5 py-1.5 text-[11px] font-semibold capitalize ' + (category === entry ? 'bg-primary text-white' : 'bg-white text-surface-on hover:bg-surface-container')}>{entry}</button>)}</div></div>
       {showLowStock && <p className="mb-3 text-xs font-semibold text-error" role="status">Showing {filteredItems.length} low-stock item{filteredItems.length === 1 ? '' : 's'} at or below the reorder threshold.</p>}
       {error && <div className="mb-4 flex items-center justify-between rounded-xl border border-error/20 bg-error/5 p-3 text-sm text-error"><span>{error}</span><button onClick={() => { setError(''); load(); }}><X size={16} /></button></div>}
 

@@ -1,4 +1,4 @@
-export default function PageHeader({ title, subtitle, actions, mobileStack = false }) {
+export default function PageHeader({ title, subtitle, actions, mobileStack = true }) {
   const layoutClassName = mobileStack
     ? 'flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between'
     : 'flex items-center justify-between';
@@ -9,7 +9,7 @@ export default function PageHeader({ title, subtitle, actions, mobileStack = fal
         <h1 className={`text-2xl font-display font-bold ${mobileStack ? 'break-words' : ''}`}>{title}</h1>
         {subtitle && <p className={`text-sm text-surface-on-variant mt-0.5 ${mobileStack ? 'break-words' : ''}`}>{subtitle}</p>}
       </div>
-      {actions && <div className={`flex min-w-0 items-center gap-3 ${mobileStack ? 'w-full sm:w-auto' : ''}`}>{actions}</div>}
+      {actions && <div className={`flex min-w-0 flex-wrap items-center gap-3 ${mobileStack ? 'w-full sm:w-auto' : ''}`}>{actions}</div>}
     </div>
   );
 }

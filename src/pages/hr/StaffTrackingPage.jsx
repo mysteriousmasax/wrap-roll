@@ -283,7 +283,30 @@ export default function StaffTrackingPage({ embedded = false }) {
           <div><h3 className="font-display font-bold text-sm">Attendance log</h3><p className="mt-1 text-xs text-surface-on-variant">Clock-in and clock-out events from the API.</p></div>
           <Clock size={18} className="text-primary" />
         </div>
-        <div className="overflow-x-auto">
+        <div className="space-y-2 lg:hidden">
+          {tracking.attendance.map((entry) => {
+            const edit = attendanceEdits[entry.id] || {};
+            return <article key={entry.id} className="rounded-lg border border-outline-variant p-3">
+              <div className="flex items-start justify-between gap-2"><div className="min-w-0"><h4 className="break-words text-xs font-bold">{entry.staffName}</h4><p className="mt-1 text-[11px]">{entry.date} · <span className="capitalize text-surface-on-variant">{entry.assignedShift || 'Shift'}</span></p></div><p className="shrink-0 text-xs font-semibold">{entry.hours ? `${Number(entry.hours).toFixed(2)} hrs` : '—'}</p></div>
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <label className="text-[10px] font-semibold">Clock in
+                  <p className="my-1 text-[11px] font-normal">{entry.login || 'Not recorded'}</p>
+                  <input aria-label={`${entry.staffName} corrected clock-in time`} type="time" disabled={!canManagePeople} value={edit.startTime ?? toTimeInput(entry.login)} onChange={(event) => setAttendanceEdits((current) => ({ ...current, [entry.id]: { ...current[entry.id], startTime: event.target.value } }))} className="input-field w-full" />
+                </label>
+                <label className="text-[10px] font-semibold">Clock out
+                  <p className="my-1 text-[11px] font-normal">{entry.logout || (entry.status === 'active' ? 'In progress' : 'Not recorded')}</p>
+                  <input aria-label={`${entry.staffName} corrected clock-out time`} type="time" disabled={!canManagePeople || entry.status === 'active'} value={edit.endTime ?? toTimeInput(entry.logout)} onChange={(event) => setAttendanceEdits((current) => ({ ...current, [entry.id]: { ...current[entry.id], endTime: event.target.value } }))} className="input-field w-full" />
+                </label>
+              </div>
+              <div className="mt-2 flex flex-wrap items-end justify-between gap-2 border-t border-outline-variant pt-2">
+                <p className="text-[10px]">{entry.lateMinutes ? <span className="text-error">Late {entry.lateMinutes}m</span> : 'On time'}{entry.overtimeMinutes > 0 && <span className="ml-2 text-primary">OT {entry.overtimeMinutes}m</span>}<span className="mt-0.5 block text-surface-on-variant">Plan {entry.scheduledStart || '-'}–{entry.scheduledEnd || '-'}</span></p>
+                {canManagePeople && <Button size="sm" variant="secondary" disabled={entry.status === 'active' || !(edit.endTime ?? toTimeInput(entry.logout))} onClick={() => saveAttendanceEdit(entry)}><Save size={13} />Save</Button>}
+              </div>
+            </article>;
+          })}
+          {!tracking.attendance.length && <p className="py-6 text-center text-sm text-surface-on-variant">No attendance events recorded yet.</p>}
+        </div>
+        <div className="hidden overflow-x-auto lg:block">
           <table className="w-full min-w-[620px] text-left text-xs">
             <thead className="border-b border-outline-variant text-[10px] uppercase tracking-wide text-surface-on-variant"><tr><th className="p-2">Staff</th><th className="p-2">Date / shift</th><th className="p-2">Clock in</th><th className="p-2">Clock out</th><th className="p-2">Hours</th><th className="p-2">Timing</th><th className="p-2">Correction</th></tr></thead>
             <tbody>{tracking.attendance.map((entry) => {

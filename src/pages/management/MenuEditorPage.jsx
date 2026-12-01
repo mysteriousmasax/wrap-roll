@@ -479,7 +479,7 @@ export default function MenuEditorPage() {
         value={form.description}
         onChange={(e) => setForm({ ...form, description: e.target.value })}
       />
-      <div className="grid gap-3 md:grid-cols-2">
+      <div className="grid gap-3 lg:grid-cols-2">
         <div>
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <label className="block min-w-0 text-xs font-bold uppercase tracking-wider text-[#746e67]">Recipe ingredients & packaging</label>
@@ -561,7 +561,7 @@ export default function MenuEditorPage() {
           />
         </div>
       </div>
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Input
           label={form.variants.length ? 'Starting Price (TZS)' : 'Price (TZS)'}
           type="number"
@@ -597,7 +597,7 @@ export default function MenuEditorPage() {
         {form.variants.length > 0 && (
           <div className="space-y-2">
             {form.variants.map((variant, index) => (
-              <div key={`variant-${index}`} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2">
+              <div key={`variant-${index}`} className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
                 <input
                   value={variant.name}
                   onChange={(event) => setForm((current) => ({ ...current, variants: current.variants.map((entry, entryIndex) => entryIndex === index ? { ...entry, name: event.target.value } : entry) }))}
@@ -652,7 +652,7 @@ export default function MenuEditorPage() {
             <Plus size={12} /> Add New Category
           </button>
         </div>
-        <div className="grid grid-cols-2 gap-2 rounded-xl border border-[#ebdccb] bg-white p-3">
+        <div className="grid grid-cols-1 gap-2 rounded-xl border border-[#ebdccb] bg-white p-3 sm:grid-cols-2">
           {allCategories.map((category) => (
             <label key={category} className="flex items-center gap-2 text-xs font-semibold capitalize text-[#554e46]">
               <input
@@ -860,8 +860,8 @@ export default function MenuEditorPage() {
         title="Menu & Food Options Editor"
         subtitle="Manage food items, customizable meal options, categories, and extra modifiers"
         actions={
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <div className="flex items-center gap-1.5 rounded-xl border border-[#ebdccb] bg-white p-1">
+          <div className="flex w-full flex-wrap items-center justify-start gap-2 sm:w-auto sm:justify-end">
+            <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[#ebdccb] bg-white p-1">
               <span className="hidden items-center gap-1 px-2 text-[10px] font-bold uppercase tracking-wide text-[#746e67] sm:flex"><BookOpen size={13} /> Menu book</span>
               <button type="button" onClick={() => { setPreviewFormat('pdf'); setShowMenuPreview(true); }} className="rounded-lg px-2 py-1.5 text-[10px] font-bold text-[#ae002a] hover:bg-[#faeee2]">Preview</button>
               {[
@@ -1115,8 +1115,8 @@ export default function MenuEditorPage() {
 
       {/* Category Tabs */}
       <div className="flex flex-col gap-2">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
+        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-1 flex-wrap gap-2 pb-1">
             <button
               onClick={() => setActiveCategory('all')}
               className={
@@ -1275,12 +1275,13 @@ export default function MenuEditorPage() {
           resetForm();
         }}
         title="Add New Food Item / Meal"
+        size="xl"
       >
         {FormFields({ onSave: saveAdd, saveLabel: 'Create Food Item' })}
       </Modal>
 
       {/* Edit Item Modal */}
-      <Modal isOpen={!!editItem} onClose={() => setEditItem(null)} title="Edit Menu Item">
+      <Modal isOpen={!!editItem} onClose={() => setEditItem(null)} title="Edit Menu Item" size="xl">
         {FormFields({ onSave: saveEdit, saveLabel: 'Save Changes' })}
       </Modal>
 

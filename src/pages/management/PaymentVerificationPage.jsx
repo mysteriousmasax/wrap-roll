@@ -211,7 +211,7 @@ export default function PaymentVerificationPage() {
           />
         </div>
 
-        <div className="flex items-center gap-2 overflow-x-auto w-full sm:w-auto pb-1 sm:pb-0">
+        <div className="flex w-full flex-wrap items-center gap-2 pb-1 sm:w-auto sm:pb-0">
           {['manual_review', 'paid', 'pending', 'failed', 'all'].map((f) => (
             <button
               key={f}

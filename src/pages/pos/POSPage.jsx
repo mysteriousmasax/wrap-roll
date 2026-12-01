@@ -459,7 +459,7 @@ function CartPanel({ onCheckout, onOpenCustomModal, onCustomizeItem, heldBills, 
               + Custom Platter
             </button>
           </div>
-          <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+          <div className="flex flex-wrap gap-1.5 pb-1">
             {quickUpsells.map((upsell) => (
               <button
                 key={upsell.name}

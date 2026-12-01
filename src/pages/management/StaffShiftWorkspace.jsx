@@ -45,6 +45,26 @@ const sameCount = (value, previousValue) => value !== '' && value != null
   && previousValue !== '' && previousValue != null
   && Number(value) === Number(previousValue);
 
+function getInventoryCountMetrics(row) {
+  const liveQuantity = Number(row.liveQuantity ?? row.expectedQuantity ?? 0);
+  const prepDelta = Number(row.added || 0) - Number(row.appliedAdded || 0);
+  const openingExpected = sameCount(row.opening, row.currentStaffCount?.opening)
+    ? row.openingExpectedQuantity ?? row.expectedQuantity ?? liveQuantity
+    : liveQuantity;
+  const closingExpected = sameCount(row.closing, row.currentStaffCount?.closing)
+    && sameCount(row.added, row.currentStaffCount?.added)
+    ? row.closingExpectedQuantity ?? row.expectedQuantity ?? liveQuantity + prepDelta
+    : liveQuantity + prepDelta;
+  return {
+    liveQuantity,
+    prepDelta,
+    openingExpected,
+    closingExpected,
+    hasOpeningVariance: row.opening !== '' && Math.abs(Number(row.opening) - Number(openingExpected)) >= 1e-9,
+    hasClosingVariance: row.closing !== '' && Math.abs(Number(row.closing) - Number(closingExpected)) >= 1e-9,
+  };
+}
+
 function withInventoryLinks(handover, items, date, shift) {
   return {
     ...handover,
@@ -90,6 +110,7 @@ export default function StaffShiftWorkspace() {
   const [workspace, setWorkspace] = useState(null);
   const [inventoryItems, setInventoryItems] = useState([]);
   const [selectedInventoryId, setSelectedInventoryId] = useState('');
+  const [inventoryItemSearch, setInventoryItemSearch] = useState('');
   const [showStockItemModal, setShowStockItemModal] = useState(false);
   const [newStockItem, setNewStockItem] = useState({ name: '', unit: 'units' });
   const [stockItemError, setStockItemError] = useState('');
@@ -283,6 +304,7 @@ export default function StaffShiftWorkspace() {
     ));
     if (existingItem) {
       const alreadyCounted = handover?.inventoryCounts?.some((row) => Number(row.inventoryId) === Number(existingItem.id));
+      setInventoryItemSearch(existingItem.name);
       setSelectedInventoryId(alreadyCounted ? '' : String(existingItem.id));
       setMessage(alreadyCounted ? `${existingItem.name} is already in this shift's stock count.` : `${existingItem.name} already exists and is selected. Add it to this shift's count.`);
       setShowStockItemModal(false);
@@ -296,6 +318,7 @@ export default function StaffShiftWorkspace() {
     try {
       const item = await api.createInventory({ name, quantity: 0, unit });
       setInventoryItems((current) => [...current, item]);
+      setInventoryItemSearch(item.name);
       setSelectedInventoryId(String(item.id));
       setMessage(`${item.name} was added with zero stock. Add it to your shift count to reconcile its quantity.`);
       setShowStockItemModal(false);
@@ -353,6 +376,13 @@ export default function StaffShiftWorkspace() {
   const availableInventoryItems = inventoryItems.filter((item) => !inventoryCounts.some((row) => (
     Number(row.inventoryId) === Number(item.id) || inventoryName(row) === inventoryName(item)
   )));
+  const inventorySearch = inventoryItemSearch.trim().toLowerCase();
+  const matchingInventoryCounts = inventoryCounts
+    .map((row, index) => ({ row, index }))
+    .filter(({ row }) => !inventorySearch || `${row.item} ${row.unit}`.toLowerCase().includes(inventorySearch));
+  const matchingAvailableInventoryItems = availableInventoryItems.filter((item) => (
+    !inventorySearch || `${item.name} ${item.unit || 'units'}`.toLowerCase().includes(inventorySearch)
+  ));
   const paymentSummaries = ['cashSales', 'mobileMoney', 'nfc', 'card', 'bankTransfer', 'other'].map((key) => {
     const row = handover?.reconciliation?.[key] || {};
     const expected = Number(row.expected) || 0;
@@ -425,7 +455,7 @@ export default function StaffShiftWorkspace() {
         <Card className="min-w-0 p-4 sm:p-5">
           <div className="mb-3 flex flex-wrap items-start justify-between gap-3"><div><p className="text-[10px] font-bold uppercase tracking-wider text-primary">Till close · TZS</p><h2 className="mt-1 font-display font-bold">Payment reconciliation</h2><p className="mt-1 text-xs text-surface-on-variant">Expected tender totals load separately by channel from settled POS payments assigned to this shift's selling staff, including split table-tab payments. Full Day staff appear only in the separate Full-day handover. Enter the actual cash, mobile-money, NFC, card, bank-transfer, and other amounts counted or confirmed; cash float is separate.</p></div><CircleDollarSign size={20} className="text-primary" /></div>
           {shortfalls.length > 0 && <div role="alert" className="mb-3 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900"><ShieldAlert size={15} className="mt-0.5 shrink-0" /><span>{shortfalls.map(([key]) => paymentChannelLabels[key] || key.replace(/([A-Z])/g, ' $1')).join(', ')} is below the expected POS total. Recount the till and add a handover note.</span></div>}
-          <div className="mb-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">{paymentSummaries.map(({ key, label, expected, actual }) => {
+          <div className="mb-3 hidden gap-2 2xl:grid 2xl:grid-cols-3">{paymentSummaries.map(({ key, label, expected, actual }) => {
             const variance = actual === null ? null : actual - expected;
             return <div key={key} className="rounded-lg bg-surface-container-low p-3" aria-label={`Expected ${label} summary`}>
               <p className="text-[10px] font-bold uppercase text-surface-on-variant">Expected {label}</p>
@@ -434,49 +464,83 @@ export default function StaffShiftWorkspace() {
               <p className={`mt-1 text-[11px] font-semibold ${variance === null ? 'text-surface-on-variant' : variance === 0 ? 'text-success' : 'text-error'}`}>Variance: {variance === null ? '—' : `${variance.toLocaleString()} TZS`}</p>
             </div>;
           })}</div>
-          <div className="overflow-x-auto"><table className="w-full min-w-[640px] text-left text-xs"><thead><tr className="border-b border-outline-variant text-surface-on-variant"><th className="py-2">Payment channel</th><th className="py-2">Expected POS total</th><th className="py-2">Actual cash / account count</th><th className="py-2">Variance</th><th className="py-2">Notes</th></tr></thead><tbody>{reconciliationRows.map(([key, row]) => {
-            const expected = Number(row.expected) || 0;
-            const actual = Number(row.actual) || 0;
-            return <tr key={key} className="border-b border-outline-variant/50"><td className="py-2 font-semibold capitalize">{paymentChannelLabels[key] || key.replace(/([A-Z])/g, ' $1')}</td><td className="py-2">{key === 'cashFloat' ? <input aria-label={`Expected cash float for ${key}`} type="number" min="0" step="1" value={row.expected ?? ''} onChange={(event) => updateReconciliation(key, 'expected', event.target.value)} className="input-field w-36" /> : <span aria-label={`Auto-calculated expected POS total for ${paymentChannelLabels[key] || key}`} className="font-semibold">{expected.toLocaleString()} TZS</span>}</td><td className="py-2"><input aria-label={`Actual ${key === 'cashSales' ? 'cash takings counted' : key === 'mobileMoney' ? 'Lipa Namba statement total' : 'count'} for ${paymentChannelLabels[key] || key}`} type="number" min="0" step="1" value={row.actual ?? ''} onChange={(event) => updateReconciliation(key, 'actual', event.target.value)} className="input-field w-32" /></td><td className={`py-2 font-bold ${row.actual === '' ? '' : actual - expected === 0 ? 'text-success' : 'text-error'}`}>{row.actual === '' ? '—' : `${(actual - expected).toLocaleString()} TZS`}</td><td className="py-2"><input aria-label={`Notes for ${paymentChannelLabels[key] || key}`} value={row.notes || ''} onChange={(event) => updateReconciliation(key, 'notes', event.target.value)} className="input-field min-w-24" /></td></tr>;
-          })}</tbody></table></div>
+          <div className="space-y-2 2xl:hidden">
+            {reconciliationRows.map(([key, row]) => {
+              const expected = Number(row.expected) || 0;
+              const actual = Number(row.actual) || 0;
+              const label = paymentChannelLabels[key] || key.replace(/([A-Z])/g, ' $1');
+              return <article key={key} className="rounded-lg border border-outline-variant bg-white p-3">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold capitalize">{label}</h3>
+                  <span className={`text-xs font-bold ${row.actual === '' ? 'text-surface-on-variant' : actual - expected === 0 ? 'text-success' : 'text-error'}`}>Variance: {row.actual === '' ? '—' : `${(actual - expected).toLocaleString()} TZS`}</span>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <label className="text-[11px] font-semibold">Expected POS total
+                    {key === 'cashFloat'
+                      ? <input aria-label={`Expected cash float for ${key}`} type="number" min="0" step="1" value={row.expected ?? ''} onChange={(event) => updateReconciliation(key, 'expected', event.target.value)} className="input-field mt-1 w-full" />
+                      : <span aria-label={`Auto-calculated expected POS total for ${label}`} className="mt-1 block rounded-lg bg-surface-container-low px-3 py-2 font-semibold">{expected.toLocaleString()} TZS</span>}
+                  </label>
+                  <label className="text-[11px] font-semibold">Actual count
+                    <input aria-label={`Actual ${key === 'cashSales' ? 'cash takings counted' : key === 'mobileMoney' ? 'Lipa Namba statement total' : 'count'} for ${label}`} type="number" min="0" step="1" value={row.actual ?? ''} onChange={(event) => updateReconciliation(key, 'actual', event.target.value)} className="input-field mt-1 w-full" />
+                  </label>
+                  <label className="text-[11px] font-semibold sm:col-span-2">Notes
+                    <input aria-label={`Notes for ${label}`} value={row.notes || ''} onChange={(event) => updateReconciliation(key, 'notes', event.target.value)} className="input-field mt-1 w-full min-w-0" />
+                  </label>
+                </div>
+              </article>;
+            })}
+          </div>
+          <div className="hidden overflow-x-auto 2xl:block">
+            <table className="w-full min-w-[640px] text-left text-xs">
+              <thead><tr className="border-b border-outline-variant text-surface-on-variant"><th className="py-2">Payment channel</th><th className="py-2">Expected POS total</th><th className="py-2">Actual cash / account count</th><th className="py-2">Variance</th><th className="py-2">Notes</th></tr></thead>
+              <tbody>{reconciliationRows.map(([key, row]) => {
+                const expected = Number(row.expected) || 0;
+                const actual = Number(row.actual) || 0;
+                return <tr key={key} className="border-b border-outline-variant/50"><td className="py-2 font-semibold capitalize">{paymentChannelLabels[key] || key.replace(/([A-Z])/g, ' $1')}</td><td className="py-2">{key === 'cashFloat' ? <input aria-label={`Expected cash float for ${key}`} type="number" min="0" step="1" value={row.expected ?? ''} onChange={(event) => updateReconciliation(key, 'expected', event.target.value)} className="input-field w-36" /> : <span aria-label={`Auto-calculated expected POS total for ${paymentChannelLabels[key] || key}`} className="font-semibold">{expected.toLocaleString()} TZS</span>}</td><td className="py-2"><input aria-label={`Actual ${key === 'cashSales' ? 'cash takings counted' : key === 'mobileMoney' ? 'Lipa Namba statement total' : 'count'} for ${paymentChannelLabels[key] || key}`} type="number" min="0" step="1" value={row.actual ?? ''} onChange={(event) => updateReconciliation(key, 'actual', event.target.value)} className="input-field w-32" /></td><td className={`py-2 font-bold ${row.actual === '' ? '' : actual - expected === 0 ? 'text-success' : 'text-error'}`}>{row.actual === '' ? '—' : `${(actual - expected).toLocaleString()} TZS`}</td><td className="py-2"><input aria-label={`Notes for ${paymentChannelLabels[key] || key}`} value={row.notes || ''} onChange={(event) => updateReconciliation(key, 'notes', event.target.value)} className="input-field min-w-24" /></td></tr>;
+              })}</tbody>
+            </table>
+          </div>
         </Card>
 
         <Card className="min-w-0 p-4 sm:p-5">
           <div className="mb-3 flex items-center justify-between gap-3"><div><p className="text-[10px] font-bold uppercase tracking-wider text-primary">Inventory close</p><h2 className="mt-1 font-display font-bold">Stock count</h2><p className="mt-1 text-xs text-surface-on-variant">Opening and closing counts document what you physically see; only prep added changes system stock. Explain any difference from live inventory.</p></div><PackageCheck size={20} className="text-primary" /></div>
-          <div className="mb-3 flex flex-col gap-2 sm:flex-row">
-            <label className="sr-only" htmlFor="shift-inventory-item">Add inventory item</label>
-            <select id="shift-inventory-item" value={selectedInventoryId} onChange={(event) => setSelectedInventoryId(event.target.value)} className="input-field min-w-0 flex-1">
-              <option value="">Choose an item from inventory</option>
-              {availableInventoryItems.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.quantity} {item.unit || 'units'}</option>)}
-            </select>
-            <div className="flex gap-2">
-              <Button type="button" variant="secondary" onClick={() => { setStockItemError(''); setShowStockItemModal(true); }}><Plus size={14} />New stock item</Button>
-              <Button type="button" variant="secondary" disabled={!selectedInventoryId} onClick={addInventoryCount}><PackageCheck size={14} />Add to count</Button>
-            </div>
+          <div className="sticky top-0 z-20 -mx-4 mb-3 grid grid-cols-2 gap-2 border-b border-outline-variant bg-white/95 px-4 py-2 shadow-sm backdrop-blur sm:static sm:mx-0 sm:grid-cols-4 sm:border-0 sm:bg-transparent sm:p-0 sm:shadow-none">
+            <label className="col-span-2 min-w-0 sm:col-span-1">
+              <span className="sr-only">Find inventory items</span>
+              <input
+                type="search"
+                value={inventoryItemSearch}
+                onChange={(event) => {
+                  setInventoryItemSearch(event.target.value);
+                  setSelectedInventoryId('');
+                }}
+                placeholder="Search stock items"
+                className="input-field w-full min-w-0"
+              />
+            </label>
+            <label className="col-span-2 min-w-0 sm:col-span-1">
+              <span className="sr-only">Select an item to add to count</span>
+              <select id="shift-inventory-item" value={selectedInventoryId} onChange={(event) => setSelectedInventoryId(event.target.value)} className="input-field w-full min-w-0">
+                <option value="">{matchingAvailableInventoryItems.length ? 'Choose item to add' : inventorySearch ? 'No matching items to add' : 'All items are counted'}</option>
+                {matchingAvailableInventoryItems.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.quantity} {item.unit || 'units'}</option>)}
+              </select>
+            </label>
+            <Button type="button" variant="secondary" onClick={() => { setStockItemError(''); setShowStockItemModal(true); }} className="w-full min-w-0 whitespace-nowrap px-2 text-xs"><Plus size={14} />New stock item</Button>
+            <Button type="button" variant="secondary" disabled={!selectedInventoryId} onClick={addInventoryCount} className="w-full min-w-0 whitespace-nowrap px-2 text-xs"><PackageCheck size={14} />Add to count</Button>
           </div>
           {inventoryDiscrepancies.length > 0 && <div role="alert" className="mb-3 rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-950">
             <div className="flex items-center gap-2"><AlertTriangle size={15} />Stock variance recorded. The system count is not overwritten by opening or closing counts; investigate the staff explanation and inventory activity.</div>
             {inventoryDiscrepancies.map((row) => <p key={row.inventoryId || row.item} className="mt-1">{row.item}: live {row.liveQuantity ?? row.expectedQuantity ?? '—'} {row.unit}; {row.staffCounts.filter((count) => count.opening !== '' && count.opening != null || count.closing !== '' && count.closing != null).map((count) => `${count.staffName}: opening ${count.opening === '' ? '—' : count.opening} / close ${count.closing === '' ? '—' : count.closing} ${row.unit}; ${[count.openingReason, count.closingReason].filter(Boolean).join(' · ') || 'reason recorded'}`).join(' · ')}</p>)}
           </div>}
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[1600px] text-left text-xs">
+          <div className="hidden overflow-x-auto 2xl:block">
+            <table className="w-full min-w-[1400px] text-left text-xs">
               <thead><tr className="border-b border-outline-variant text-surface-on-variant">
                 <th className="py-2">Item</th><th className="py-2">Unit</th><th className="py-2">Live system stock</th>
                 <th className="py-2">Opening count</th><th className="py-2">Added prep</th><th className="py-2">Closing count</th>
-                <th className="min-w-[520px] py-2">Closing by storage location</th><th className="py-2">Status</th><th className="py-2">Staff count record</th>
+                <th className="min-w-[320px] py-2">Closing by storage location</th><th className="py-2">Status</th><th className="py-2">Staff count record</th>
               </tr></thead>
-              <tbody>{inventoryCounts.map((row, index) => {
-                const liveQuantity = Number(row.liveQuantity ?? row.expectedQuantity ?? 0);
-                const prepDelta = Number(row.added || 0) - Number(row.appliedAdded || 0);
-                const openingExpected = sameCount(row.opening, row.currentStaffCount?.opening)
-                  ? row.openingExpectedQuantity ?? row.expectedQuantity ?? liveQuantity
-                  : liveQuantity;
-                const closingExpected = sameCount(row.closing, row.currentStaffCount?.closing)
-                  && sameCount(row.added, row.currentStaffCount?.added)
-                  ? row.closingExpectedQuantity ?? row.expectedQuantity ?? liveQuantity + prepDelta
-                  : liveQuantity + prepDelta;
-                const hasOpeningVariance = row.opening !== '' && Math.abs(Number(row.opening) - Number(openingExpected)) >= 1e-9;
-                const hasClosingVariance = row.closing !== '' && Math.abs(Number(row.closing) - Number(closingExpected)) >= 1e-9;
+              <tbody>{matchingInventoryCounts.map(({ row, index }) => {
+                const { liveQuantity, prepDelta, openingExpected, closingExpected, hasOpeningVariance, hasClosingVariance } = getInventoryCountMetrics(row);
                 return (
                   <tr key={row.clientKey || index} className="border-b border-outline-variant/50">
                     <td className="py-2 font-semibold">{row.item || 'Stock item'}</td>
@@ -526,8 +590,72 @@ export default function StaffShiftWorkspace() {
                 );
               })}</tbody>
             </table>
-            {inventoryCounts.length === 0 && <p className="py-4 text-center text-sm text-surface-on-variant">No items selected. Add items from live inventory to count this shift.</p>}
           </div>
+          <div className="space-y-3 2xl:hidden">
+            {matchingInventoryCounts.map(({ row, index }) => {
+              const { liveQuantity, prepDelta, openingExpected, closingExpected, hasOpeningVariance, hasClosingVariance } = getInventoryCountMetrics(row);
+              return (
+                <article key={row.clientKey || index} className="rounded-xl border border-outline-variant bg-white p-3">
+                  <div className="flex min-w-0 items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <h3 className="break-words text-sm font-bold">{row.item || 'Stock item'}</h3>
+                      <p className="mt-1 text-[11px] text-surface-on-variant">Live system stock: <strong className="text-surface-on">{liveQuantity} {row.unit || 'units'}</strong></p>
+                    </div>
+                    <label className="w-32 shrink-0 text-[10px] font-semibold text-surface-on-variant">Status
+                      <select aria-label={`Status for ${row.item || 'stock item'}`} value={row.status || 'ok'} onChange={(event) => updateInventoryCount(index, 'status', event.target.value)} className="input-field mt-1 w-full px-2 py-1.5 text-xs">
+                        <option value="ok">OK</option><option value="restock">Needs restock</option><option value="prep">Needs prep</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                    <div className="min-w-0 rounded-lg bg-surface-container-low p-2.5">
+                      <label className="block text-[11px] font-semibold">Opening count
+                        <input aria-label={`Opening count ${row.item || 'stock item'}`} type="number" min="0" step="any" value={row.opening ?? ''} onChange={(event) => updateInventoryCount(index, 'opening', event.target.value)} className="input-field mt-1 w-full" />
+                      </label>
+                      <p className="mt-1 text-[10px] text-surface-on-variant">System at opening: {openingExpected} {row.unit}</p>
+                      {hasOpeningVariance && <p className="mt-1 text-[10px] font-semibold text-error">Different from system stock. Explain why.</p>}
+                      <input aria-label={`Reason for opening variance ${row.item || 'stock item'}`} required={hasOpeningVariance} maxLength={500} value={row.openingReason || ''} onChange={(event) => updateInventoryCount(index, 'openingReason', event.target.value)} placeholder={hasOpeningVariance ? 'Required: explain difference' : 'Reason if different'} className="input-field mt-2 w-full min-w-0" />
+                    </div>
+                    <div className="min-w-0 rounded-lg bg-surface-container-low p-2.5">
+                      <label className="block text-[11px] font-semibold">Added prep
+                        <input aria-label={`Added prep ${row.item || 'stock item'}`} type="number" min="0" step="any" value={row.added ?? ''} onChange={(event) => updateInventoryCount(index, 'added', event.target.value)} className="input-field mt-1 w-full" />
+                      </label>
+                      <p className="mt-1 text-[10px] text-surface-on-variant">System change: {prepDelta > 0 ? '+' : ''}{prepDelta} {row.unit}</p>
+                    </div>
+                    <div className="min-w-0 rounded-lg bg-surface-container-low p-2.5">
+                      <label className="block text-[11px] font-semibold">Closing count
+                        <input aria-label={`Closing count ${row.item || 'stock item'}`} type="number" min="0" step="any" value={row.closing ?? ''} onChange={(event) => updateInventoryCount(index, 'closing', event.target.value)} className="input-field mt-1 w-full" />
+                      </label>
+                      <p className="mt-1 text-[10px] text-surface-on-variant">System after prep: {closingExpected} {row.unit}</p>
+                      {hasClosingVariance && <p className="mt-1 text-[10px] font-semibold text-error">Different from system stock. Explain why.</p>}
+                      <input aria-label={`Reason for closing variance ${row.item || 'stock item'}`} required={hasClosingVariance} maxLength={500} value={row.closingReason || ''} onChange={(event) => updateInventoryCount(index, 'closingReason', event.target.value)} placeholder={hasClosingVariance ? 'Required: explain difference' : 'Reason if different'} className="input-field mt-2 w-full min-w-0" />
+                    </div>
+                    <div className="min-w-0 rounded-lg bg-surface-container-low p-2.5 sm:col-span-2 xl:col-span-3">
+                      <p className="text-[11px] font-semibold">Closing by storage location</p>
+                      <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                        {shiftStorageLocations.map(({ column, label }) => <label key={column} className="min-w-0 text-[10px] text-surface-on-variant">{label}<input aria-label={`${label} count for ${row.item || 'stock item'}`} type="number" min="0" step="any" value={row.storageCounts?.[column] ?? ''} onChange={(event) => updateInventoryStorageCount(index, column, event.target.value)} className="input-field mt-1 w-full px-2 py-1 text-xs" /></label>)}
+                      </div>
+                      <p className="mt-1 text-[10px] text-surface-on-variant">Location counts are recorded for review; they do not overwrite live stock.</p>
+                    </div>
+                    <div className="min-w-0 rounded-lg bg-surface-container-low p-2.5 sm:col-span-2 xl:col-span-3">
+                      <p className="text-[11px] font-semibold">Staff count record</p>
+                      {row.staffCounts?.length > 0
+                        ? row.staffCounts.map((count) => <p key={count.userId} className="mt-1 break-words text-[11px]">
+                          <strong>{count.staffName}:</strong> open {count.opening === '' ? '—' : count.opening}
+                          {count.openingExpectedQuantity != null ? ` / system ${count.openingExpectedQuantity}` : ''}
+                          {' · '}prep +{count.added || 0}
+                          {' · '}close {count.closing === '' ? '—' : count.closing}
+                          {count.closingExpectedQuantity != null ? ` / system ${count.closingExpectedQuantity}` : ''}
+                          {[count.openingReason, count.closingReason].filter(Boolean).map((reason) => ` · ${reason}`).join('')}
+                        </p>)
+                        : <p className="mt-1 text-[11px] text-surface-on-variant">No count submitted.</p>}
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+          {matchingInventoryCounts.length === 0 && <p className="py-4 text-center text-sm text-surface-on-variant">{inventoryCounts.length === 0 ? 'No items selected. Add items from live inventory to count this shift.' : 'No stock counts match your search.'}</p>}
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3"><p className="flex items-center gap-2 text-[11px] text-surface-on-variant"><ShieldAlert size={14} />A variance requires an explanation. Only prep additions change inventory; counts and storage observations never do.</p><Button type="submit" disabled={saving || !handover}><Save size={14} />{saving ? 'Saving...' : 'Save shift close'}</Button></div>
         </Card>
       </form>
@@ -547,7 +675,19 @@ export default function StaffShiftWorkspace() {
 
       <Card className="p-4 sm:p-5">
         <div className="mb-3 flex items-center gap-2"><Clock3 size={17} className="text-primary" /><div><h2 className="font-display font-bold">Recent attendance</h2><p className="text-xs text-surface-on-variant">Schedule adherence from your last 30 days.</p></div></div>
-        <div className="overflow-x-auto"><table className="w-full min-w-[560px] text-left text-xs"><thead><tr className="border-b border-outline-variant text-surface-on-variant"><th className="py-2">Date</th><th className="py-2">Shift</th><th className="py-2">Clock in</th><th className="py-2">Clock out</th><th className="py-2">Late</th><th className="py-2">Overtime</th></tr></thead><tbody>{workspace.history.slice(0, 10).map((entry) => <tr key={entry.id} className="border-b border-outline-variant/50"><td className="py-2">{entry.shift_date}</td><td className="py-2 capitalize">{entry.notes || '-'}</td><td className="py-2">{entry.start_time || '-'}</td><td className="py-2">{entry.end_time || 'In progress'}</td><td className="py-2">{entry.late_minutes ? `${entry.late_minutes} min` : 'On time'}</td><td className="py-2">{entry.overtime_minutes ? `${entry.overtime_minutes} min` : '-'}</td></tr>)}</tbody></table>{!workspace.history.length && <p className="py-4 text-sm text-surface-on-variant">No recent clock records.</p>}</div>
+        <div className="space-y-2 2xl:hidden">
+          {workspace.history.slice(0, 10).map((entry) => <article key={entry.id} className="rounded-lg border border-outline-variant bg-white p-3">
+            <div className="flex items-start justify-between gap-2"><strong className="text-xs">{entry.shift_date}</strong><span className="text-[11px] capitalize text-surface-on-variant">{entry.notes || '-'}</span></div>
+            <div className="mt-2 grid grid-cols-2 gap-2 text-[11px]">
+              <p><span className="text-surface-on-variant">Clock in: </span>{entry.start_time || '-'}</p>
+              <p><span className="text-surface-on-variant">Clock out: </span>{entry.end_time || 'In progress'}</p>
+              <p><span className="text-surface-on-variant">Late: </span>{entry.late_minutes ? `${entry.late_minutes} min` : 'On time'}</p>
+              <p><span className="text-surface-on-variant">Overtime: </span>{entry.overtime_minutes ? `${entry.overtime_minutes} min` : '-'}</p>
+            </div>
+          </article>)}
+          {!workspace.history.length && <p className="py-4 text-sm text-surface-on-variant">No recent clock records.</p>}
+        </div>
+        <div className="hidden overflow-x-auto 2xl:block"><table className="w-full min-w-[560px] text-left text-xs"><thead><tr className="border-b border-outline-variant text-surface-on-variant"><th className="py-2">Date</th><th className="py-2">Shift</th><th className="py-2">Clock in</th><th className="py-2">Clock out</th><th className="py-2">Late</th><th className="py-2">Overtime</th></tr></thead><tbody>{workspace.history.slice(0, 10).map((entry) => <tr key={entry.id} className="border-b border-outline-variant/50"><td className="py-2">{entry.shift_date}</td><td className="py-2 capitalize">{entry.notes || '-'}</td><td className="py-2">{entry.start_time || '-'}</td><td className="py-2">{entry.end_time || 'In progress'}</td><td className="py-2">{entry.late_minutes ? `${entry.late_minutes} min` : 'On time'}</td><td className="py-2">{entry.overtime_minutes ? `${entry.overtime_minutes} min` : '-'}</td></tr>)}</tbody></table>{!workspace.history.length && <p className="py-4 text-sm text-surface-on-variant">No recent clock records.</p>}</div>
       </Card>
     </main>
   );

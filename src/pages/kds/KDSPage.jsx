@@ -372,7 +372,7 @@ export default function KDSPage() {
         </div>
 
         {/* Station Tabs */}
-        <div className="kds-station-tabs flex items-center gap-1 bg-[#fbf6ee] p-1 rounded-xl border border-[#ebdccb] overflow-x-auto">
+        <div className="kds-station-tabs flex flex-wrap items-center gap-1 rounded-xl border border-[#ebdccb] bg-[#fbf6ee] p-1">
           {STATIONS.map((st) => (
             <button
               key={st.id}
