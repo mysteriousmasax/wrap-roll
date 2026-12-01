@@ -1620,7 +1620,7 @@ button, input, select, textarea { max-width: 100%; }
   html, body, #root { min-height: 100dvh; }
   .dashboard-column { overflow-y: auto; overflow-x: hidden; }
   .dashboard-main { overflow: visible; padding-bottom: max(1rem, env(safe-area-inset-bottom)); }
-  .dashboard-main { min-width: 0; padding: 1rem; overflow-x: hidden; }
+  .dashboard-main { min-width: 0; padding: 1rem; overflow-x: clip; }
   .dashboard-topbar { height: 58px; padding-inline: 12px; }
   .dashboard-topbar h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pos-page, .kds-page { height: auto; min-height: calc(100vh - 58px); overflow: visible; }

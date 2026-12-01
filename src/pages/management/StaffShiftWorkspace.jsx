@@ -505,7 +505,7 @@ export default function StaffShiftWorkspace() {
 
         <Card className="min-w-0 p-4 sm:p-5">
           <div className="mb-3 flex items-center justify-between gap-3"><div><p className="text-[10px] font-bold uppercase tracking-wider text-primary">Inventory close</p><h2 className="mt-1 font-display font-bold">Stock count</h2><p className="mt-1 text-xs text-surface-on-variant">Opening and closing counts document what you physically see; only prep added changes system stock. Explain any difference from live inventory.</p></div><PackageCheck size={20} className="text-primary" /></div>
-          <div className="sticky top-0 z-20 -mx-4 mb-3 grid grid-cols-2 gap-2 border-b border-outline-variant bg-white/95 px-4 py-2 shadow-sm backdrop-blur sm:static sm:mx-0 sm:grid-cols-4 sm:border-0 sm:bg-transparent sm:p-0 sm:shadow-none">
+          <div className="sticky top-[58px] z-20 -mx-4 mb-3 grid grid-cols-2 gap-2 border-b border-outline-variant bg-white/95 px-4 py-2 shadow-sm backdrop-blur sm:static sm:mx-0 sm:grid-cols-4 sm:border-0 sm:bg-transparent sm:p-0 sm:shadow-none">
             <label className="col-span-2 min-w-0 sm:col-span-1">
               <span className="sr-only">Find inventory items</span>
               <input
