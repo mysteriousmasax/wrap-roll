@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import { readFile } from 'node:fs/promises';
 import path from 'path';
 import { createServer } from 'http';
 import { fileURLToPath } from 'url';
@@ -32,6 +33,7 @@ import { startEmailMarketingWorker } from './utils/emailAutomationWorker.js';
 import { startReservationWorker } from './utils/reservationWorker.js';
 import { releaseExpiredCleaningTables } from './utils/tableAvailability.js';
 import { reconcileRollPoints } from './utils/rollPoints.js';
+import { createPublicRuntimeConfigScript } from './utils/publicRuntimeConfig.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || (process.env.NODE_ENV === 'production' || process.env.PORT || process.env.RAILWAY_ENVIRONMENT ? '0.0.0.0' : '127.0.0.1');
@@ -122,9 +124,19 @@ app.use(express.static(clientDist, { index: false, setHeaders: (res, filePath) =
   // Everything else (icons, logos, manifest) revalidates each load.
   res.setHeader('Cache-Control', 'no-cache');
 } }));
-app.get('*', (req, res, next) => {
+app.get('*', async (req, res, next) => {
   if (req.path.startsWith('/api/') || req.path === '/ws') return next();
-  res.sendFile(path.join(clientDist, 'index.html'), (error) => error && next(error));
+  try {
+    const indexHtml = await readFile(path.join(clientDist, 'index.html'), 'utf8');
+    const runtimeConfig = `<script>${createPublicRuntimeConfigScript({
+      googleMapsApiKey: process.env.VITE_GOOGLE_MAPS_API_KEY || '',
+    })}</script>`;
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.type('html').send(indexHtml.replace('</head>', `${runtimeConfig}</head>`));
+  } catch (error) {
+    next(error);
+  }
 });
 
 app.use((err, _req, res, _next) => {
