@@ -94,7 +94,7 @@ export default function DeliveryLocationPicker({ value, latitude, longitude, onC
   };
 
   useEffect(() => {
-    if ((!mapReady && !mapError) || query.trim().length < 3) {
+    if ((!mapReady && !mapError) || query.trim().length < 2) {
       setSuggestions([]);
       return undefined;
     }
@@ -149,7 +149,7 @@ export default function DeliveryLocationPicker({ value, latitude, longitude, onC
         />
         {searching && <LoaderCircle size={16} className="absolute right-3 top-1/2 -translate-y-1/2 animate-spin text-primary" />}
         {suggestions.length > 0 && <div className="absolute left-0 right-0 top-full z-[1000] mt-1 overflow-hidden rounded-xl border border-outline-variant bg-white shadow-lg">{suggestions.map((suggestion) => <button key={suggestion.place_id} type="button" onClick={() => chooseSuggestion(suggestion)} className="flex w-full items-start gap-2 border-b border-outline-variant/50 px-3 py-2.5 text-left last:border-0 hover:bg-surface-container-low"><MapPin size={14} className="mt-0.5 shrink-0 text-primary" /><span className="min-w-0"><strong className="block truncate text-xs font-bold text-surface-on">{suggestion.structured_formatting?.main_text || suggestion.description}</strong><span className="block truncate text-[11px] text-surface-on-variant">{suggestion.structured_formatting?.secondary_text || ''}</span></span></button>)}</div>}
-        {!searching && query.trim().length >= 3 && (mapReady || mapError) && suggestions.length === 0 && <div className="absolute left-0 right-0 top-full z-[1000] mt-1 rounded-xl border border-outline-variant bg-white px-3 py-3 text-xs text-surface-on-variant shadow-lg">No matching locations. Try a nearby street, landmark, or area.</div>}
+        {!searching && query.trim().length >= 2 && (mapReady || mapError) && suggestions.length === 0 && <div className="absolute left-0 right-0 top-full z-[1000] mt-1 rounded-xl border border-outline-variant bg-white px-3 py-3 text-xs text-surface-on-variant shadow-lg">No matching locations. Try a nearby street, landmark, or area.</div>}
       </div>
       <div className="relative overflow-hidden rounded-xl border border-outline-variant">
         {mapReady ? <div ref={mapElement} className="h-52 w-full" /> : <FallbackMap selectedPoint={selectedPoint} onSelect={selectCoordinates} />}

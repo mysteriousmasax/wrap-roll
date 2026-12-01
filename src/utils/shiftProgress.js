@@ -14,10 +14,10 @@ function parseMinute(value) {
 export function getShiftProgress(staff, currentMinute, currentDate) {
   const attendance = staff.attendance;
   const shift = String(attendance?.shift || staff.shift || '').toLowerCase();
-  const start = parseMinute(attendance?.scheduledStart
-    || (shift.includes('evening') ? staff.eveningStartTime : staff.morningStartTime));
-  const end = parseMinute(attendance?.scheduledEnd
-    || (shift.includes('evening') ? staff.eveningEndTime : staff.morningEndTime));
+  const fullDay = /(?:full|all|whole)[ -]*day/.test(shift);
+  const evening = shift.includes('evening');
+  const start = parseMinute(attendance?.scheduledStart || (evening ? staff.eveningStartTime : staff.morningStartTime));
+  const end = parseMinute(attendance?.scheduledEnd || (fullDay ? staff.eveningEndTime || staff.morningEndTime : evening ? staff.eveningEndTime : staff.morningEndTime));
 
   if (start == null || end == null || start === end || !Number.isFinite(currentMinute)) {
     return { progress: 0, ringProgress: 0, color: '#d6d3d1', label: 'Shift schedule not set' };

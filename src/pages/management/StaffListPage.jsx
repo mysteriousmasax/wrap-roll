@@ -64,7 +64,7 @@ function StaffForm({ form, setForm, editStaff, formError, onSave, label, roleOpt
       </div>
       <section className="rounded-lg border border-outline-variant p-3">
         <h3 className="mb-1 text-xs font-bold uppercase text-surface-on-variant">Shift attendance schedule</h3>
-        <p className="mb-3 text-[11px] text-surface-on-variant">Used to flag late arrivals and calculate overtime at clock-out.</p>
+        <p className="mb-3 text-[11px] text-surface-on-variant">Used to flag late arrivals and calculate overtime at clock-out. These individual hours are used for Full Day staff only while the recurring Full Day schedule is turned off; manage weekly hours in HR Staff Tracking.</p>
         <div className="grid grid-cols-2 gap-3">
           <label className="text-xs font-semibold">Morning clock-in<input type="time" value={form.morningStartTime || ''} onChange={(event) => setForm({ ...form, morningStartTime: event.target.value })} className="input-field mt-1 w-full" /></label>
           <label className="text-xs font-semibold">Morning clock-out<input type="time" value={form.morningEndTime || ''} onChange={(event) => setForm({ ...form, morningEndTime: event.target.value })} className="input-field mt-1 w-full" /></label>
@@ -112,7 +112,7 @@ export default function StaffListPage({ embedded = false }) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [customRoles, setCustomRoles] = useState([]);
-  const [shiftOptions, setShiftOptions] = useState(['Morning', 'Afternoon', 'Evening', 'Night']);
+  const [shiftOptions, setShiftOptions] = useState(['Morning', 'Afternoon', 'Evening', 'Night', 'Full Day']);
   const [serverMinuteOfDay, setServerMinuteOfDay] = useState(null);
   const [serverDate, setServerDate] = useState('');
   const [loadError, setLoadError] = useState('');
@@ -128,7 +128,7 @@ export default function StaffListPage({ embedded = false }) {
     try { setCustomRoles(JSON.parse(settings.custom_staff_roles || '[]')); } catch { setCustomRoles([]); }
     try {
       const shifts = JSON.parse(settings.shift_types || '[]');
-      if (Array.isArray(shifts) && shifts.length) setShiftOptions(shifts);
+      if (Array.isArray(shifts) && shifts.length) setShiftOptions([...new Set([...shifts, 'Full Day'])]);
     } catch {}
   }).catch((error) => setLoadError(error.message || 'Unable to load staff settings.')).finally(() => setLoading(false));
   useEffect(() => {

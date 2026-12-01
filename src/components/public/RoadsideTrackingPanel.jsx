@@ -3,6 +3,7 @@ import { CircleStop, MapPin, Navigation, Star } from 'lucide-react';
 import { CircleMarker, MapContainer, Polyline, TileLayer, useMap } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import { api } from '../../api/client';
+import MapLocationSearch from '../maps/MapLocationSearch';
 
 const DEFAULT_CENTER = [-6.7594617, 39.2517226];
 
@@ -10,7 +11,18 @@ function FollowLatestPoint({ point }) {
   const map = useMap();
   useEffect(() => {
     if (point) map.setView([point.latitude, point.longitude], Math.max(map.getZoom(), 15), { animate: true });
-  }, [map, point]);
+  }, [map, point?.latitude, point?.longitude]);
+  return null;
+}
+
+function TrackingMapRef({ mapRef }) {
+  const map = useMap();
+  useEffect(() => {
+    mapRef.current = map;
+    return () => {
+      if (mapRef.current === map) mapRef.current = null;
+    };
+  }, [map, mapRef]);
   return null;
 }
 
@@ -25,6 +37,7 @@ export default function RoadsideTrackingPanel({ order, accessToken }) {
   const [comment, setComment] = useState('');
   const [submittedRating, setSubmittedRating] = useState(false);
   const watcher = useRef(null);
+  const mapRef = useRef(null);
   const lastSentAt = useRef(0);
   const latestPoint = position ? [position.latitude, position.longitude] : DEFAULT_CENTER;
   const isComplete = order.status === 'completed';
@@ -121,9 +134,15 @@ export default function RoadsideTrackingPanel({ order, accessToken }) {
         <div className="relative h-52 overflow-hidden rounded-lg border border-[#e5ded5]">
           <MapContainer center={latestPoint} zoom={position ? 15 : 13} scrollWheelZoom={false} className="h-full w-full">
             <TileLayer attribution="&copy; OpenStreetMap contributors" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+            <TrackingMapRef mapRef={mapRef} />
             <FollowLatestPoint point={position} />
             {trail.length > 0 && <><Polyline positions={trail} pathOptions={{ color: '#ae002a', weight: 5 }} /><CircleMarker center={latestPoint} radius={8} pathOptions={{ color: '#ae002a', fillColor: '#fff', fillOpacity: 1 }} /></>}
           </MapContainer>
+          <MapLocationSearch
+            center={{ latitude: DEFAULT_CENTER[0], longitude: DEFAULT_CENTER[1] }}
+            onSelect={({ latitude, longitude }) => mapRef.current?.flyTo([latitude, longitude], 16, { duration: 0.4 })}
+            className="absolute left-2 right-2 top-2 z-[1000]"
+          />
           {!position && <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-white/55 text-xs font-semibold text-[#554e46]"><MapPin size={15} className="mr-1 text-[#ae002a]" /> Location appears after sharing starts</div>}
         </div>
         {position && <p className="mt-2 text-[11px] text-[#746e67]">GPS accuracy about {Math.round(position.accuracy)} m · updated {new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</p>}

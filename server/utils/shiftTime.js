@@ -12,6 +12,15 @@ export function timeMinutes(value) {
 }
 
 export function getShiftSchedule(staff, shiftOverride = '') {
+  const fullDay = shiftOverride === 'full_day'
+    || (!['morning', 'evening'].includes(shiftOverride) && /(?:full|all|whole)[ -]*day/i.test(String(staff.shift || '')));
+  if (fullDay) {
+    return {
+      label: 'full_day',
+      start: staff.morning_start_time,
+      end: staff.evening_end_time || staff.morning_end_time,
+    };
+  }
   const evening = shiftOverride === 'evening'
     || (!['morning', 'evening'].includes(shiftOverride) && String(staff.shift || '').toLowerCase().includes('evening'));
   return {
@@ -22,6 +31,9 @@ export function getShiftSchedule(staff, shiftOverride = '') {
 }
 
 export function getShiftScheduleForTime(staff, time) {
+  if (/(?:full|all|whole)[ -]*day/i.test(String(staff.shift || ''))) {
+    return getShiftSchedule(staff, 'full_day');
+  }
   const currentMinute = timeMinutes(time);
   const schedules = ['morning', 'evening'].map((label) => getShiftSchedule(staff, label))
     .map((schedule) => ({ ...schedule, startMinute: timeMinutes(schedule.start), endMinute: timeMinutes(schedule.end) }))

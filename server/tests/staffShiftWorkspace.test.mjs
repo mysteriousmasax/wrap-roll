@@ -34,12 +34,16 @@ test('staff workspace clocks shifts, reports assigned POS totals, and permits sc
       .run('Other Staff', 'foh', 'test-pin', 'other.staff').lastInsertRowid;
     const browserUserId = db.prepare('INSERT INTO users (name, role, pin, username) VALUES (?, ?, ?, ?)')
       .run('Browser Clock Staff', 'foh', 'test-pin', 'browser.clock').lastInsertRowid;
+    const fullDayUserId = db.prepare('INSERT INTO users (name, role, pin, username) VALUES (?, ?, ?, ?)')
+      .run('Full Day Staff', 'foh', 'test-pin', 'full.day').lastInsertRowid;
     const staffId = db.prepare(`INSERT INTO staff
       (user_id, name, role, shift, status, morning_start_time, morning_end_time, evening_start_time, evening_end_time)
       VALUES (?, ?, 'FOH', 'Morning', 'off-clock', '00:00', '00:01', '00:00', '00:01')`)
       .run(staffUserId, 'Shift Test Staff').lastInsertRowid;
     db.prepare("INSERT INTO staff (user_id, name, role, shift, status) VALUES (?, 'Other Staff', 'FOH', 'Evening', 'off-clock')")
       .run(otherUserId);
+    db.prepare("INSERT INTO staff (user_id, name, role, shift, status) VALUES (?, 'Full Day Staff', 'FOH', 'Full Day', 'off-clock')")
+      .run(fullDayUserId);
     const browserStaffId = db.prepare(`INSERT INTO staff
       (user_id, name, role, shift, status, morning_start_time, morning_end_time)
       VALUES (?, 'Browser Clock Staff', 'FOH', 'Morning', 'off-clock', '00:00', '00:01')`)
@@ -57,12 +61,13 @@ test('staff workspace clocks shifts, reports assigned POS totals, and permits sc
         paidAt = transactionTime,
         tenderMethod = method,
         receivedByUserId = null,
+        sellerUserId = staffUserId,
         addPayment = true,
       } = options;
       db.prepare(`INSERT INTO orders
         (id, order_type, subtotal, tax, total, payment_method, payment_status, order_source, status, paid_at, created_at, updated_at, staff_id)
         VALUES (?, 'takeout', ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(id, total, total, method, paymentStatus, orderSource, orderStatus, paidAt, transactionTime, transactionTime, staffUserId);
+        .run(id, total, total, method, paymentStatus, orderSource, orderStatus, paidAt, transactionTime, transactionTime, sellerUserId);
       if (addPayment) {
         db.prepare(`INSERT INTO payments
           (id, order_id, payment_reference, provider, payment_method, amount, received_by_user_id, status, paid_at, created_at, updated_at)
@@ -83,6 +88,8 @@ test('staff workspace clocks shifts, reports assigned POS totals, and permits sc
     addOrder('SHIFT-CARD', 'tab', 2500, createdAt, { tenderMethod: 'card' });
     addOrder('SHIFT-BANK-TRANSFER', 'tab', 1500, createdAt, { tenderMethod: 'bank_transfer' });
     addOrder('SHIFT-OTHER-TENDER', 'tab', 500, createdAt, { tenderMethod: 'other' });
+    addOrder('SHIFT-FULLDAY-CASH', 'cash', 7000, createdAt, { sellerUserId: fullDayUserId });
+    addOrder('SHIFT-FULLDAY-LIPA', 'lipa_namba', 9000, createdAt, { sellerUserId: fullDayUserId });
     const taskId = db.prepare(`INSERT INTO staff_tasks (staff_id, title, task_type, status, created_at)
       VALUES (?, 'Prepare shift station', 'kanban', 'open', ?)`).run(staffId, createdAt).lastInsertRowid;
 
@@ -103,6 +110,7 @@ test('staff workspace clocks shifts, reports assigned POS totals, and permits sc
       'Content-Type': 'application/json',
     });
     const staffHeaders = headersFor(staffUserId, 'foh', 'Shift Test Staff');
+    const fullDayHeaders = headersFor(fullDayUserId, 'foh', 'Full Day Staff');
     const managerHeaders = headersFor(managerUserId, 'manager', 'Shift Test Manager');
     const adminHeaders = headersFor(adminUserId, 'admin', 'Shift Test Admin');
 
@@ -231,6 +239,27 @@ test('staff workspace clocks shifts, reports assigned POS totals, and permits sc
     const eveningHandoverResponse = await fetch(`${base}/business/shift-handover?date=${businessDate}&shift=evening`, { headers: staffHeaders });
     assert.equal(eveningHandoverResponse.status, 200);
     assert.equal((await eveningHandoverResponse.json()).reconciliation.cashSales.expected, 0, 'sales stay with the order staff when another shift member confirms payment');
+    const fullDayHandoverResponse = await fetch(`${base}/business/shift-handover?date=${businessDate}&shift=full_day`, { headers: fullDayHeaders });
+    assert.equal(fullDayHandoverResponse.status, 200);
+    const fullDayHandover = await fullDayHandoverResponse.json();
+    assert.equal(fullDayHandover.reconciliation.cashSales.expected, 7000);
+    assert.equal(fullDayHandover.reconciliation.mobileMoney.expected, 9000);
+    const saveFullDayHandover = await fetch(`${base}/business/shift-handover`, {
+      method: 'PUT',
+      headers: fullDayHeaders,
+      body: JSON.stringify({
+        date: businessDate,
+        shift: 'full_day',
+        reconciliation: {
+          ...fullDayHandover.reconciliation,
+          cashSales: { ...fullDayHandover.reconciliation.cashSales, actual: '7000' },
+          mobileMoney: { ...fullDayHandover.reconciliation.mobileMoney, actual: '9000' },
+        },
+        inventoryCounts: fullDayHandover.inventoryCounts,
+      }),
+    });
+    assert.equal(saveFullDayHandover.status, 200);
+    assert.equal((await saveFullDayHandover.json()).reconciliation.cashSales.expected, 7000);
 
     const alteredRosterResponse = await fetch(`${base}/business/shift-handover`, {
       method: 'PUT', headers: staffHeaders,
@@ -270,6 +299,9 @@ test('staff workspace clocks shifts, reports assigned POS totals, and permits sc
     assert.equal(blindView.reconciliation.cashSales.actual, '', 'the second staff member cannot see the first count');
     assert.deepEqual(blindView.reconciliation.cashSales.countEntries, [], 'count details stay hidden until both staff submit');
     assert.equal(blindView.reconciliation.cashSales.canSubmitCount, true);
+    const managerHandoverResponse = await fetch(`${base}/business/shift-handover?date=${businessDate}&shift=morning`, { headers: managerHeaders });
+    const managerHandover = await managerHandoverResponse.json();
+    assert.equal(managerHandover.reconciliation.cashSales.countEntries[0].staffName, 'Shift Test Staff', 'managers can review a submitted count without revealing it to the second counter');
     const secondStaffReconciliation = {
       ...blindView.reconciliation,
       cashFloat: { ...blindView.reconciliation.cashFloat, actual: '100000' },

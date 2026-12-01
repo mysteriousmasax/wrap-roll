@@ -252,7 +252,7 @@ export default function BusinessOperationsPage({ embedded = false }) {
           <Card><div className="mb-4 flex items-center gap-2"><Package size={18} className="text-primary" /><h2 className="font-display font-bold">Supplier & stock watch</h2></div>{lowStock.map((item) => <div key={item.id} className="mb-3 flex items-center justify-between gap-3 text-sm"><div><p className="font-semibold">{item.name}</p><p className="text-xs text-surface-on-variant">{item.supplier || 'No supplier'}</p></div><span className="rounded-full bg-red-50 px-2 py-1 text-xs font-bold text-red-700">{item.quantity} {item.unit}</span></div>)}{!lowStock.length && <p className="text-sm text-surface-on-variant">Stock levels are healthy.</p>}<a href="/management/inventory" className="mt-2 inline-flex items-center gap-1 text-xs font-bold text-primary">Open live inventory <ArrowDownToLine size={13} /></a></Card>
         </div>
       </div>
-      {intakeOpen && <ReceiptIntake inventory={inventory} onClose={() => setIntakeOpen(false)} onComplete={(notice) => { setIntakeOpen(false); setMessage(notice); loadData().catch(() => {}); }} />}
+      {intakeOpen && <ReceiptIntake inventory={inventory} initialMode="receipt" onClose={() => setIntakeOpen(false)} onComplete={(notice) => { setIntakeOpen(false); setMessage(notice); loadData().catch(() => {}); }} />}
     </div>
   );
 }

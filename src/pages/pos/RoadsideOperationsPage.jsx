@@ -9,6 +9,7 @@ import { useWebSocket } from '../../hooks/useWebSocket';
 import { formatCurrency } from '../../utils/format';
 import useSettingsStore from '../../store/useSettingsStore';
 import { hasGoogleMapsKey, loadGoogleMaps } from '../../lib/googleMaps';
+import MapLocationSearch from '../../components/maps/MapLocationSearch';
 
 const DEFAULT_CENTER = [-6.7594617, 39.2517226];
 const satelliteTileUrl = import.meta.env.VITE_SATELLITE_TILE_URL || '';
@@ -18,7 +19,18 @@ function FollowTrip({ point }) {
   const map = useMap();
   useEffect(() => {
     if (point) map.setView([point.latitude, point.longitude], Math.max(map.getZoom(), 15), { animate: true });
-  }, [map, point]);
+  }, [map, point?.latitude, point?.longitude]);
+  return null;
+}
+
+function TripMapRef({ mapRef }) {
+  const map = useMap();
+  useEffect(() => {
+    mapRef.current = map;
+    return () => {
+      if (mapRef.current === map) mapRef.current = null;
+    };
+  }, [map, mapRef]);
   return null;
 }
 
@@ -28,6 +40,7 @@ function GoogleHybridTripMap({ trip, branchPoint }) {
   const branchMarker = useRef(null);
   const customerMarker = useRef(null);
   const trailLine = useRef(null);
+  const lastCustomerPositionRef = useRef('');
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
 
@@ -68,16 +81,29 @@ function GoogleHybridTripMap({ trip, branchPoint }) {
     customerMarker.current?.setPosition(customerPoint);
     customerMarker.current?.setMap(customerPoint ? mapRef.current : null);
     trailLine.current?.setPath(trail);
-    if (customerPoint) mapRef.current.panTo(customerPoint);
+    const positionKey = customerPoint ? `${trip?.orderId}:${customerPoint.lat}:${customerPoint.lng}` : '';
+    if (customerPoint && lastCustomerPositionRef.current !== positionKey) {
+      mapRef.current.panTo(customerPoint);
+      lastCustomerPositionRef.current = positionKey;
+    }
   }, [ready, trip]);
 
   return <div className="relative h-[min(58vh,520px)] min-h-72 overflow-hidden rounded-lg border border-outline-variant">
     <div ref={element} className="h-full w-full" />
+    <MapLocationSearch
+      center={{ latitude: branchPoint[0], longitude: branchPoint[1] }}
+      onSelect={({ latitude, longitude }) => {
+        mapRef.current?.panTo({ lat: latitude, lng: longitude });
+        mapRef.current?.setZoom(16);
+      }}
+      className="absolute left-3 right-3 top-3 z-10 max-w-lg"
+    />
     {error && <div className="absolute inset-0 flex items-center justify-center bg-white/90 p-5 text-sm text-red-700">{error}</div>}
   </div>;
 }
 
 function TripMap({ trip, layer, branchPoint }) {
+  const mapRef = useRef(null);
   if (layer === 'google-hybrid' && hasGoogleMapsKey()) return <GoogleHybridTripMap trip={trip} branchPoint={branchPoint} />;
   const point = trip?.latitude != null && trip?.longitude != null
     ? { latitude: Number(trip.latitude), longitude: Number(trip.longitude) }
@@ -88,11 +114,17 @@ function TripMap({ trip, layer, branchPoint }) {
   return <div className="relative h-[min(58vh,520px)] min-h-72 overflow-hidden rounded-lg border border-outline-variant">
     <MapContainer center={center} zoom={point ? 15 : 12} scrollWheelZoom className="h-full w-full">
       <TileLayer attribution={satelliteReady ? satelliteAttribution : '&copy; OpenStreetMap contributors'} url={satelliteReady ? satelliteTileUrl : 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'} />
+      <TripMapRef mapRef={mapRef} />
       <FollowTrip point={point} />
       <CircleMarker center={branchPoint} radius={10} pathOptions={{ color: '#227653', weight: 3, fillColor: '#fff', fillOpacity: 1 }}><Tooltip permanent direction="top">Wrap &amp; Roll</Tooltip></CircleMarker>
       {path.length > 1 && <Polyline positions={path} pathOptions={{ color: '#ae002a', weight: 5, opacity: 0.85 }} />}
       {point && <CircleMarker center={center} radius={10} pathOptions={{ color: '#ae002a', weight: 3, fillColor: '#fff', fillOpacity: 1 }} />}
     </MapContainer>
+    <MapLocationSearch
+      center={{ latitude: branchPoint[0], longitude: branchPoint[1] }}
+      onSelect={({ latitude, longitude }) => mapRef.current?.flyTo([latitude, longitude], 16, { duration: 0.4 })}
+      className="absolute left-3 right-3 top-3 z-[1000] max-w-lg"
+    />
     {!point && <div className="pointer-events-none absolute inset-0 z-[500] flex items-center justify-center bg-white/50 text-sm font-semibold text-surface-on-variant">Choose an active order with a location update</div>}
     {point && <div className="absolute bottom-2 left-2 z-[500] rounded bg-white/95 px-2 py-1 text-[11px] font-semibold text-surface-on shadow">Accuracy {trip.accuracy ? `${Math.round(trip.accuracy)} m` : 'unknown'} · {trip.locationAt ? new Date(trip.locationAt).toLocaleTimeString() : 'No timestamp'}</div>}
   </div>;

@@ -11,6 +11,19 @@ import { useWebSocket } from '../../hooks/useWebSocket';
 import useAuthStore from '../../store/useAuthStore';
 import { isPageAllowedForUser } from '../../utils/roleAccess';
 
+const isFullDayShift = (value) => /(?:full|all|whole)[ -]*day/i.test(String(value || ''));
+const fullDayWeekdays = [
+  ['monday', 'Monday'], ['tuesday', 'Tuesday'], ['wednesday', 'Wednesday'],
+  ['thursday', 'Thursday'], ['friday', 'Friday'], ['saturday', 'Saturday'], ['sunday', 'Sunday'],
+];
+
+function emptyFullDaySchedule() {
+  return {
+    enabled: false,
+    weekdays: Object.fromEntries(fullDayWeekdays.map(([day]) => [day, { enabled: false, start: '', end: '' }])),
+  };
+}
+
 function toTimeInput(value) {
   const match = String(value || '').trim().match(/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i);
   if (!match) return '';
@@ -28,6 +41,8 @@ export default function StaffTrackingPage({ embedded = false }) {
   const [checklistForm, setChecklistForm] = useState({ phaseId: '', label: '' });
   const [checklistEditor, setChecklistEditor] = useState(null);
   const [checklistSaving, setChecklistSaving] = useState(false);
+  const [fullDaySchedule, setFullDaySchedule] = useState(emptyFullDaySchedule);
+  const [fullDayScheduleSaving, setFullDayScheduleSaving] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const currentUser = useAuthStore((state) => state.currentUser);
@@ -37,12 +52,16 @@ export default function StaffTrackingPage({ embedded = false }) {
   const loadChecklistDefinitions = () => api.getOperationalChecklists(new Date().toLocaleDateString('en-CA'))
     .then(setChecklist)
     .catch((requestError) => setError(requestError.message || 'Unable to load checklist definitions.'));
+  const loadFullDaySchedule = () => api.getFullDaySchedule()
+    .then(setFullDaySchedule)
+    .catch((requestError) => setError(requestError.message || 'Unable to load Full Day schedules.'));
   useEffect(() => {
     load();
     const timer = setInterval(load, 60_000);
     return () => clearInterval(timer);
   }, []);
   useEffect(() => { loadChecklistDefinitions(); }, []);
+  useEffect(() => { if (canManagePeople) loadFullDaySchedule(); }, [canManagePeople]);
   useWebSocket((event) => {
     if (event === 'staff:updated') load();
   });
@@ -124,6 +143,20 @@ export default function StaffTrackingPage({ embedded = false }) {
       setChecklistSaving(false);
     }
   };
+  const saveFullDaySchedule = async () => {
+    setFullDayScheduleSaving(true);
+    setError('');
+    try {
+      const saved = await api.updateFullDaySchedule(fullDaySchedule);
+      setFullDaySchedule(saved);
+      setMessage('Recurring Full Day schedule saved.');
+      await load();
+    } catch (requestError) {
+      setError(requestError.message || 'Unable to save the Full Day schedule.');
+    } finally {
+      setFullDayScheduleSaving(false);
+    }
+  };
   const removeChecklistItem = async (task) => {
     if (!window.confirm(`Delete checklist item "${task.label}"?`)) return;
     try {
@@ -165,6 +198,34 @@ export default function StaffTrackingPage({ embedded = false }) {
 
       {canManagePeople && (
         <Card className="mb-6">
+          <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+            <div><h3 className="font-display text-sm font-bold">Recurring Full Day schedule</h3><p className="mt-1 max-w-3xl text-xs text-surface-on-variant">Set the regular clock-in and clock-out hours for Full Day staff by weekday. Changes apply to future clock-ins; existing attendance records stay unchanged. Unscheduled days do not block staff from clocking in. When this schedule is off, each staff member’s individual hours remain in use.</p></div>
+            <Button size="sm" onClick={saveFullDaySchedule} disabled={fullDayScheduleSaving}><Save size={14} />{fullDayScheduleSaving ? 'Saving...' : 'Save schedule'}</Button>
+          </div>
+          <label className="mb-4 inline-flex items-center gap-2 text-sm font-semibold">
+            <input type="checkbox" checked={Boolean(fullDaySchedule.enabled)} onChange={(event) => setFullDaySchedule((current) => ({ ...current, enabled: event.target.checked }))} />
+            Use recurring Full Day hours
+          </label>
+          <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+            {fullDayWeekdays.map(([day, label]) => {
+              const hours = fullDaySchedule.weekdays?.[day] || { enabled: false, start: '', end: '' };
+              return <section key={day} className="rounded-lg border border-outline-variant p-3">
+                <label className="mb-2 flex items-center gap-2 text-sm font-semibold">
+                  <input type="checkbox" checked={Boolean(hours.enabled)} disabled={!fullDaySchedule.enabled} onChange={(event) => setFullDaySchedule((current) => ({ ...current, weekdays: { ...current.weekdays, [day]: { ...hours, enabled: event.target.checked } } }))} />
+                  {label}
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="text-[10px] font-semibold uppercase text-surface-on-variant">Starts<input aria-label={`${label} Full Day start time`} type="time" value={hours.start || ''} disabled={!fullDaySchedule.enabled || !hours.enabled} onChange={(event) => setFullDaySchedule((current) => ({ ...current, weekdays: { ...current.weekdays, [day]: { ...hours, start: event.target.value } } }))} className="input-field mt-1 w-full" /></label>
+                  <label className="text-[10px] font-semibold uppercase text-surface-on-variant">Ends<input aria-label={`${label} Full Day end time`} type="time" value={hours.end || ''} disabled={!fullDaySchedule.enabled || !hours.enabled} onChange={(event) => setFullDaySchedule((current) => ({ ...current, weekdays: { ...current.weekdays, [day]: { ...hours, end: event.target.value } } }))} className="input-field mt-1 w-full" /></label>
+                </div>
+              </section>;
+            })}
+          </div>
+        </Card>
+      )}
+
+      {canManagePeople && (
+        <Card className="mb-6">
           <div className="mb-4 flex items-start justify-between gap-3">
             <div><h3 className="flex items-center gap-2 font-display text-sm font-bold"><ClipboardCheck size={16} className="text-primary" />Daily checklist definitions</h3><p className="mt-1 text-xs text-surface-on-variant">Add, rename, or remove shared checklist items here. Staff only record completion in My Shift.</p></div>
           </div>
@@ -199,7 +260,7 @@ export default function StaffTrackingPage({ embedded = false }) {
               </div>
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-outline-variant/40 pt-3 text-[10px]">
               <p className="text-surface-on-variant"><span className="font-semibold text-surface-on">Clock in:</span> {staff.attendance?.login || staff.clockIn || 'Not recorded'}{staff.attendance?.logout ? ` · Out: ${staff.attendance.logout}` : ''}</p>
-              <p className="text-surface-on-variant">Scheduled {staff.attendance?.scheduledStart || (String(staff.shift).toLowerCase().includes('evening') ? staff.eveningStartTime : staff.morningStartTime) || '--'}–{staff.attendance?.scheduledEnd || (String(staff.shift).toLowerCase().includes('evening') ? staff.eveningEndTime : staff.morningEndTime) || '--'}</p>
+              <p className="text-surface-on-variant">Scheduled {staff.attendance?.scheduledStart || (String(staff.shift).toLowerCase().includes('evening') ? staff.eveningStartTime : staff.morningStartTime) || '--'}–{staff.attendance?.scheduledEnd || (isFullDayShift(staff.shift) ? staff.eveningEndTime || staff.morningEndTime : String(staff.shift).toLowerCase().includes('evening') ? staff.eveningEndTime : staff.morningEndTime) || '--'}</p>
               </div>
               <div className="mt-3 grid grid-cols-2 gap-2 border-t border-outline-variant/40 pt-3 text-center">
                 <div><p className="text-sm font-bold">{staff.activity.orders}</p><p className="text-[10px] text-surface-on-variant">Orders</p></div>

@@ -33,6 +33,8 @@ For a separately hosted frontend, set `VITE_API_BASE_URL` to the API URL ending 
 
 Location search and map selection use Google Maps JavaScript, Places, and Geocoding APIs. Set `VITE_GOOGLE_MAPS_API_KEY` before building the frontend and restrict the browser key in Google Cloud to the local and production web origins. The key is intentionally not stored in the repository.
 
+The Analytics customer map groups settled delivery orders by approximate coordinates and shows dine-in and takeout counts at the configured roadside pickup point; customer names and contact details are not returned to the map. Delivery orders without saved coordinates are counted separately and cannot be plotted until their location is selected when ordering. A configured Google Maps key enables satellite imagery and Places search for shops, malls, streets, and landmarks; without it, maps use OpenStreetMap search and street tiles. To use another satellite tile provider without Google Maps, set `VITE_SATELLITE_TILE_URL` and `VITE_SATELLITE_TILE_ATTRIBUTION` before building.
+
 ## Build and run
 
 ```bash

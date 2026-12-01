@@ -17,6 +17,7 @@ import {
 import PageHeader from '../../components/layout/PageHeader';
 import StatCard from '../../components/ui/StatCard';
 import Card from '../../components/ui/Card';
+import CustomerLocationsMap from './CustomerLocationsMap';
 import { api } from '../../api/client';
 import { useWebSocket } from '../../hooks/useWebSocket';
 import useAuthStore from '../../store/useAuthStore';
@@ -104,7 +105,7 @@ export default function AnalyticsPage() {
   const businessDate = getBusinessDate(new Date(), timezone);
   const [dayOrders, setDayOrders] = useState(null);
   const [dayOrdersLoading, setDayOrdersLoading] = useState(false);
-  const [shiftHandovers, setShiftHandovers] = useState({ morning: null, evening: null });
+  const [shiftHandovers, setShiftHandovers] = useState({ morning: null, evening: null, full_day: null });
   const [shiftSummaryLoading, setShiftSummaryLoading] = useState(false);
   const [shiftSummaryError, setShiftSummaryError] = useState('');
   const refreshTimerRef = useRef(null);
@@ -160,9 +161,9 @@ export default function AnalyticsPage() {
     let cancelled = false;
     setShiftSummaryLoading(true);
     setShiftSummaryError('');
-    Promise.all(['morning', 'evening'].map((shift) => api.getShiftHandover(selectedDate, shift)))
-      .then(([morning, evening]) => {
-        if (!cancelled) setShiftHandovers({ morning, evening });
+    Promise.all(['morning', 'evening', 'full_day'].map((shift) => api.getShiftHandover(selectedDate, shift)))
+      .then(([morning, evening, full_day]) => {
+        if (!cancelled) setShiftHandovers({ morning, evening, full_day });
       })
       .catch((error) => {
         if (!cancelled) setShiftSummaryError(error.message || 'Unable to load shift summaries.');
@@ -221,9 +222,9 @@ export default function AnalyticsPage() {
       refreshTimerRef.current = window.setTimeout(() => loadAnalytics(), 50);
     }
     if (event === 'business:updated' && data?.type === 'shift_handover_saved' && data.date === selectedDate) {
-      Promise.all(['morning', 'evening'].map((shift) => api.getShiftHandover(selectedDate, shift)))
-        .then(([morning, evening]) => setShiftHandovers({ morning, evening }))
-        .catch((error) => setShiftSummaryError(error.message || 'Unable to refresh shift stock counts.'));
+      Promise.all(['morning', 'evening', 'full_day'].map((shift) => api.getShiftHandover(selectedDate, shift)))
+        .then(([morning, evening, full_day]) => setShiftHandovers({ morning, evening, full_day }))
+        .catch((error) => setShiftSummaryError(error.message || 'Unable to refresh shift handovers.'));
     }
   });
 
@@ -243,7 +244,7 @@ export default function AnalyticsPage() {
   const dailySalesTotal = summary?.operational?.dailySalesTotal ?? salesSummaryRows.reduce((sum, row) => sum + (Number(row.quantity) || 0) * (Number(row.price) || 0), 0);
   const ingredientUsage = summary?.operational?.ingredientUsage || [];
   const ingredientUsageWarnings = summary?.operational?.ingredientUsageWarnings || [];
-  const dailyStockRows = ['morning', 'evening'].flatMap((shift) => {
+  const dailyStockRows = ['morning', 'evening', 'full_day'].flatMap((shift) => {
     const handover = shiftHandovers[shift];
     return handover?.id || handover?.updated_at ? (handover.inventoryCounts || []) : [];
   });
@@ -449,6 +450,8 @@ export default function AnalyticsPage() {
         </Card>
       </div>
 
+      <CustomerLocationsMap />
+
       {/* Interactive Recharts Area & Bar Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Revenue Trends Interactive Area Chart */}
@@ -651,7 +654,7 @@ export default function AnalyticsPage() {
           <div>
             <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#ae002a]">Business close · daily and per shift</p>
             <h2 className="mt-1 font-display text-xl font-bold text-[#1f1d1b]">Daily &amp; Shift Summary</h2>
-            <p className="mt-1 text-xs text-[#746e67]">Completed sales are live; shift figures come from saved handover counts.</p>
+            <p className="mt-1 text-xs text-[#746e67]">Settled sales are live; shift figures come from saved handover counts.</p>
           </div>
           <label className="text-xs font-semibold text-[#554e46]">
             Summary date
@@ -670,7 +673,7 @@ export default function AnalyticsPage() {
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {[
-            ['Completed sales', dayOrdersLoading ? 'Loading…' : formatCurrency(dayOrders?.totalRevenue ?? 0)],
+            ['Settled sales', dayOrdersLoading ? 'Loading…' : formatCurrency(dayOrders?.totalRevenue ?? 0)],
             ['Paid orders', dayOrdersLoading ? 'Loading…' : (dayOrders?.count ?? 0)],
             ['Items counted', shiftSummaryLoading ? 'Loading…' : dailyStockItemsCounted],
             ['Stock attention', shiftSummaryLoading ? 'Loading…' : dailyStockAttentionCount],
@@ -684,13 +687,18 @@ export default function AnalyticsPage() {
         </div>
 
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-          {['morning', 'evening'].map((shift) => {
+          {['morning', 'evening', 'full_day'].map((shift) => {
             const handover = shiftHandovers[shift];
             const reconciliationRows = Object.entries(handover?.reconciliation || {}).filter(([channel]) => channel !== 'cashFloat');
             const expectedRows = reconciliationRows.filter(([, row]) => row.expected !== '' && Number.isFinite(Number(row.expected)));
-            const actualRows = reconciliationRows.filter(([, row]) => row.actual !== '' && Number.isFinite(Number(row.actual)));
             const expectedTotal = expectedRows.reduce((total, [, row]) => total + Number(row.expected), 0);
-            const actualTotal = actualRows.reduce((total, [, row]) => total + Number(row.actual), 0);
+            const expectedCash = Number(handover?.reconciliation?.cashSales?.expected) || 0;
+            const expectedLipaNamba = Number(handover?.reconciliation?.mobileMoney?.expected) || 0;
+            const expectedOtherTenders = expectedTotal - expectedCash - expectedLipaNamba;
+            const staffReconciliationEntries = reconciliationRows.flatMap(([channel, row]) => (
+              (row.countEntries || []).map((entry) => ({ ...entry, channel, expected: Number(row.expected) || 0 }))
+            ));
+            const staffCountIds = [...new Set(staffReconciliationEntries.map((entry) => Number(entry.userId)))];
             const inventoryCounts = Array.isArray(handover?.inventoryCounts) ? handover.inventoryCounts : [];
             const { itemsCounted: countedItems, attentionCount: lowStockItems } = summarizeStockCounts(inventoryCounts);
             const isSaved = Boolean(handover?.id || handover?.updated_at);
@@ -699,8 +707,8 @@ export default function AnalyticsPage() {
               <Card key={shift} className="border border-[#ebdccb] bg-white p-4 shadow-sm sm:p-5">
                 <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#ae002a]">{shift} shift</p>
-                    <h3 className="mt-1 font-display text-lg font-bold text-[#1f1d1b]">{shift === 'morning' ? 'Morning' : 'Evening'} Handover</h3>
+                    <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#ae002a]">{shift === 'full_day' ? 'Full-day coverage' : `${shift} shift`}</p>
+                    <h3 className="mt-1 font-display text-lg font-bold text-[#1f1d1b]">{shift === 'full_day' ? 'Full-day Handover' : `${shift === 'morning' ? 'Morning' : 'Evening'} Handover`}</h3>
                   </div>
                   <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${isSaved ? 'bg-[#f0f9f3] text-[#227653]' : 'bg-[#fbf6ee] text-[#746e67]'}`}>
                     {shiftSummaryLoading ? 'Loading' : isSaved ? `Saved by ${handover.created_by || handover.manager_out || 'staff'}` : 'Not submitted'}
@@ -709,18 +717,24 @@ export default function AnalyticsPage() {
 
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                   <div className="rounded-xl bg-[#fbf6ee] p-3">
-                    <p className="text-[9px] font-bold uppercase text-[#746e67]">Expected takings</p>
+                    <p className="text-[9px] font-bold uppercase text-[#746e67]">Expected cash</p>
+                    <p className="mt-1 text-sm font-bold text-[#1f1d1b]">{expectedRows.length ? formatCurrency(expectedCash) : '—'}</p>
+                  </div>
+                  <div className="rounded-xl bg-[#fbf6ee] p-3">
+                    <p className="text-[9px] font-bold uppercase text-[#746e67]">Expected Lipa Namba</p>
+                    <p className="mt-1 text-sm font-bold text-[#1f1d1b]">{expectedRows.length ? formatCurrency(expectedLipaNamba) : '—'}</p>
+                  </div>
+                  <div className="rounded-xl bg-[#fbf6ee] p-3">
+                    <p className="text-[9px] font-bold uppercase text-[#746e67]">Other expected tenders</p>
+                    <p className="mt-1 text-sm font-bold text-[#1f1d1b]">{expectedRows.length ? formatCurrency(expectedOtherTenders) : '—'}</p>
+                  </div>
+                  <div className="rounded-xl bg-[#fbf6ee] p-3">
+                    <p className="text-[9px] font-bold uppercase text-[#746e67]">Total expected takings</p>
                     <p className="mt-1 text-sm font-bold text-[#1f1d1b]">{expectedRows.length ? formatCurrency(expectedTotal) : '—'}</p>
                   </div>
                   <div className="rounded-xl bg-[#fbf6ee] p-3">
-                    <p className="text-[9px] font-bold uppercase text-[#746e67]">Counted takings</p>
-                    <p className="mt-1 text-sm font-bold text-[#1f1d1b]">{actualRows.length ? formatCurrency(actualTotal) : '—'}</p>
-                  </div>
-                  <div className="rounded-xl bg-[#fbf6ee] p-3">
-                    <p className="text-[9px] font-bold uppercase text-[#746e67]">Variance</p>
-                    <p className={`mt-1 text-sm font-bold ${expectedRows.length && actualRows.length ? (actualTotal - expectedTotal === 0 ? 'text-[#227653]' : 'text-[#ae002a]') : 'text-[#746e67]'}`}>
-                      {expectedRows.length && actualRows.length ? formatCurrency(actualTotal - expectedTotal) : '—'}
-                    </p>
+                    <p className="text-[9px] font-bold uppercase text-[#746e67]">Staff counts submitted</p>
+                    <p className="mt-1 text-sm font-bold text-[#1f1d1b]">{staffCountIds.length}</p>
                   </div>
                   <div className="rounded-xl bg-[#fbf6ee] p-3">
                     <p className="text-[9px] font-bold uppercase text-[#746e67]">Items counted</p>
@@ -730,6 +744,27 @@ export default function AnalyticsPage() {
                     <p className="text-[9px] font-bold uppercase text-[#746e67]">Stock attention</p>
                     <p className={`mt-1 text-sm font-bold ${lowStockItems ? 'text-[#ae002a]' : 'text-[#1f1d1b]'}`}>{shiftSummaryLoading ? 'Loading…' : lowStockItems}</p>
                   </div>
+                </div>
+                <div className="mt-4">
+                  <p className="mb-2 text-[10px] font-bold uppercase tracking-wide text-[#746e67]">Staff payment counts</p>
+                  {staffReconciliationEntries.length ? (
+                    <div className="overflow-x-auto">
+                      <table className="w-full min-w-[620px] text-left text-xs">
+                        <thead><tr className="border-b border-[#ebdccb] text-[#746e67]"><th className="py-2">Staff member</th><th className="py-2">Channel</th><th className="py-2">Expected</th><th className="py-2">Counted</th><th className="py-2">Variance</th><th className="py-2">Notes</th></tr></thead>
+                        <tbody>{staffReconciliationEntries.map((entry) => {
+                          const variance = Number(entry.actual) - entry.expected;
+                          return <tr key={`${entry.userId}-${entry.channel}`} className="border-b border-[#ebdccb]/70">
+                            <td className="py-2 font-semibold">{entry.staffName || `Staff #${entry.userId}`}</td>
+                            <td className="py-2">{entry.channel.replace(/([A-Z])/g, ' $1')}</td>
+                            <td className="py-2">{formatCurrency(entry.expected)}</td>
+                            <td className="py-2">{formatCurrency(entry.actual)}</td>
+                            <td className={`py-2 font-semibold ${variance === 0 ? 'text-[#227653]' : 'text-[#ae002a]'}`}>{formatCurrency(variance)}</td>
+                            <td className="py-2">{entry.notes || '—'}</td>
+                          </tr>;
+                        })}</tbody>
+                      </table>
+                    </div>
+                  ) : <p className="text-xs text-[#746e67]">No staff payment counts submitted for this shift.</p>}
                 </div>
                 <p className="mt-3 text-[10px] text-[#746e67]">{handover?.updated_at ? `Last saved ${new Date(handover.updated_at).toLocaleString()}` : 'Shift sales are not inferred from order timestamps; enter and save reconciliation in Shift Handover.'}</p>
               </Card>

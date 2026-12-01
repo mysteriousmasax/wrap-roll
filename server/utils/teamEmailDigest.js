@@ -1,5 +1,6 @@
 import db from '../db/database.js';
 import { isEmailDeliveryConfigured, sendEmail } from './emailDelivery.js';
+import { settledSalesFilter } from './settledSales.js';
 
 export const DIGEST_FREQUENCIES = ['daily', 'weekly', 'monthly'];
 const CONFIG_KEY = 'team_email_digest';
@@ -132,6 +133,32 @@ function sumRows(rows, key) {
   return Number(rows.reduce((total, row) => total + Number(row[key] || 0), 0).toFixed(2));
 }
 
+function getShiftPaymentReconciliation(period) {
+  return db.prepare(`SELECT c.shift_date, c.shift, c.channel, c.user_id, c.actual_amount, c.notes,
+      c.submitted_at, u.name AS staff_name, h.reconciliation_json
+    FROM shift_payment_reconciliation_counts c
+    LEFT JOIN users u ON u.id = c.user_id
+    LEFT JOIN shift_handover_records h ON h.shift_date = c.shift_date AND h.shift = c.shift
+    WHERE c.shift_date >= ? AND c.shift_date <= ?
+    ORDER BY c.shift_date, c.shift, u.name, c.channel`)
+    .all(period.start, period.end)
+    .map((row) => {
+      const reconciliation = row.reconciliation_json ? JSON.parse(row.reconciliation_json) : {};
+      const expected = Number(reconciliation[row.channel]?.expected || 0);
+      const actual = Number(row.actual_amount || 0);
+      return {
+        date: row.shift_date,
+        shift: row.shift,
+        channel: row.channel,
+        staff: row.staff_name || `Staff #${row.user_id}`,
+        expected,
+        actual,
+        variance: actual - expected,
+        notes: row.notes || '',
+      };
+    });
+}
+
 export function buildTeamDigestReport(frequency, now = new Date()) {
   const timezone = getTimezone();
   const period = getDigestPeriod(frequency, dateKeyInTimezone(now, timezone));
@@ -141,7 +168,7 @@ export function buildTeamDigestReport(frequency, now = new Date()) {
   if (config.topics.financial) {
     const { start, end } = getDigestPeriodUtcBounds(period, timezone);
     const orders = db.prepare(`SELECT total FROM orders WHERE created_at >= ? AND created_at < ?
-      AND status = 'completed' AND payment_status IN ('paid', 'completed')`).all(start, end);
+      AND ${settledSalesFilter()}`).all(start, end);
     const expenses = db.prepare(`SELECT amount FROM business_expenses WHERE expense_date >= ? AND expense_date < ?
       AND status NOT IN ('rejected', 'deleted')`).all(period.start, nextDate(period.end));
     const payroll = db.prepare('SELECT pay_period, net_pay FROM payroll_records').all()
@@ -161,6 +188,7 @@ export function buildTeamDigestReport(frequency, now = new Date()) {
       expenses: expenseTotal,
       payroll: payrollTotal,
       operatingResult: Number((revenue - expenseTotal - payrollTotal).toFixed(2)),
+      shiftReconciliation: getShiftPaymentReconciliation(period),
     };
   }
 
@@ -198,11 +226,21 @@ export function renderTeamDigest(report) {
   if (report.financial) {
     const finance = report.financial;
     sections.push(`<h2>Financial analytics</h2><table style="border-collapse:collapse;width:100%"><tbody>${[
-      ['Revenue', formatMoney(finance.revenue, finance.currency)], ['Completed orders', finance.orders],
+      ['Revenue', formatMoney(finance.revenue, finance.currency)], ['Settled orders', finance.orders],
       ['Average order value', formatMoney(finance.averageOrder, finance.currency)], ['Expenses', formatMoney(finance.expenses, finance.currency)],
       ['Payroll booked', formatMoney(finance.payroll, finance.currency)], ['Operating result', formatMoney(finance.operatingResult, finance.currency)],
     ].map(([label, value]) => `<tr><th style="padding:8px;text-align:left;border-bottom:1px solid #ddd">${label}</th><td style="padding:8px;border-bottom:1px solid #ddd">${value}</td></tr>`).join('')}</tbody></table>`);
-    text.push('', 'Financial analytics', `Revenue: ${finance.revenue} ${finance.currency}`, `Completed orders: ${finance.orders}`, `Average order value: ${finance.averageOrder} ${finance.currency}`, `Expenses: ${finance.expenses} ${finance.currency}`, `Payroll booked: ${finance.payroll} ${finance.currency}`, `Operating result: ${finance.operatingResult} ${finance.currency}`);
+    text.push('', 'Financial analytics', `Revenue: ${finance.revenue} ${finance.currency}`, `Settled orders: ${finance.orders}`, `Average order value: ${finance.averageOrder} ${finance.currency}`, `Expenses: ${finance.expenses} ${finance.currency}`, `Payroll booked: ${finance.payroll} ${finance.currency}`, `Operating result: ${finance.operatingResult} ${finance.currency}`);
+    const reconciliation = finance.shiftReconciliation || [];
+    sections.push(`<h2>Staff payment reconciliation</h2>${reconciliation.length
+      ? `<table style="border-collapse:collapse;width:100%"><thead><tr>${['Date', 'Shift', 'Staff', 'Channel', 'Expected', 'Counted', 'Variance', 'Notes'].map((label) => `<th style="padding:8px;text-align:left;border-bottom:1px solid #ddd">${label}</th>`).join('')}</tr></thead><tbody>${reconciliation.map((row) => `<tr>${[
+        row.date, row.shift, row.staff, row.channel.replace(/([A-Z])/g, ' $1'), formatMoney(row.expected, finance.currency),
+        formatMoney(row.actual, finance.currency), formatMoney(row.variance, finance.currency), row.notes || '—',
+      ].map((value) => `<td style="padding:8px;border-bottom:1px solid #ddd">${escapeHtml(value)}</td>`).join('')}</tr>`).join('')}</tbody></table>`
+      : '<p>No staff payment counts were submitted for this period.</p>'}`);
+    text.push('', 'Staff payment reconciliation', ...(reconciliation.length
+      ? reconciliation.map((row) => `${row.date} · ${row.shift} · ${row.staff} · ${row.channel}: expected ${row.expected} ${finance.currency}, counted ${row.actual} ${finance.currency}, variance ${row.variance} ${finance.currency}${row.notes ? ` · ${row.notes}` : ''}`)
+      : ['No staff payment counts were submitted for this period.']));
   }
   if (report.lowStock) {
     sections.push(`<h2>Low stock (${report.lowStock.length})</h2>${report.lowStock.length ? `<ul>${report.lowStock.map((item) => `<li>${escapeHtml(item.name)}: ${escapeHtml(item.quantity)} ${escapeHtml(item.unit || '')} (reorder at ${escapeHtml(item.threshold)}${item.supplier ? `; supplier ${escapeHtml(item.supplier)}` : ''})</li>`).join('')}</ul>` : '<p>No items are below their stock thresholds.</p>'}`);

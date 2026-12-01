@@ -5,7 +5,7 @@ import { authMiddleware, requireRole } from '../middleware/auth.js';
 import { broadcast } from '../ws.js';
 import { deletionViewer, requireAdilaDeletion, recordDeletion } from '../utils/deletionPolicy.js';
 import { restaurantDateBounds, restaurantTime } from '../utils/localTime.js';
-import { getStorageAfterConsumption, inventoryStorageColumns } from '../utils/inventoryStorage.js';
+import { inventoryStorageColumns } from '../utils/inventoryStorage.js';
 import { getStockUnitConversionFactor } from '../../src/utils/stockUnits.js';
 import { recordInventoryStockAlerts } from '../utils/inventoryStockAlerts.js';
 import { recordInventoryMovement } from '../utils/inventoryMovements.js';
@@ -99,23 +99,16 @@ const DEFAULT_HANDOVER_COUNTS = [
 ];
 
 function inventoryCountStatus(staffCounts = []) {
-  const closingCounts = staffCounts.filter((count) => count.closing !== '' && count.closing != null);
-  if (!closingCounts.length) return 'not-counted';
-  if (closingCounts.length < 2) return 'pending-confirmation';
-  const first = closingCounts[0];
-  const countsAgree = closingCounts.every((count) => Number(count.closing) === Number(first.closing)
-    && shiftStorageCountColumns.every((column) => {
-      const firstHasStorage = first.storageCounts && first.storageCounts[column] != null;
-      const countHasStorage = count.storageCounts && count.storageCounts[column] != null;
-      return firstHasStorage === countHasStorage
-        && (!firstHasStorage || Math.abs(Number(count.storageCounts[column]) - Number(first.storageCounts[column])) < 1e-9);
-    })
-    && (count.expectedQuantity == null || first.expectedQuantity == null
-      || Math.abs(Number(count.expectedQuantity) - Number(first.expectedQuantity)) < 1e-9));
-  if (!countsAgree) return 'mismatch';
-  return first.expectedQuantity != null && Math.abs(Number(first.closing) - Number(first.expectedQuantity)) >= 1e-9
-    ? 'confirmed-variance'
-    : 'confirmed';
+  const counted = staffCounts.filter((count) => ['opening', 'closing'].some((field) => count[field] !== '' && count[field] != null));
+  if (!counted.length) return 'not-counted';
+  const hasVariance = counted.some((count) => ['opening', 'closing'].some((field) => {
+    if (count[field] === '' || count[field] == null) return false;
+    const expected = field === 'opening'
+      ? count.openingExpectedQuantity ?? count.expectedQuantity
+      : count.closingExpectedQuantity ?? count.expectedQuantity;
+    return expected != null && Math.abs(Number(count[field]) - Number(expected)) >= 1e-9;
+  }));
+  return hasVariance ? 'variance' : 'matches';
 }
 
 function normalizeShiftStorageCounts(storageCounts, conversionFactor = 1) {
@@ -137,15 +130,19 @@ function normalizeShiftStorageCounts(storageCounts, conversionFactor = 1) {
 function decorateInventoryCounts(counts, userId) {
   return counts.map((row) => {
     const staffCounts = Array.isArray(row.staffCounts) ? row.staffCounts : [];
+    const latestCount = [...staffCounts].sort((left, right) => String(left.countedAt || '').localeCompare(String(right.countedAt || ''))).at(-1);
+    const latestCountField = latestCount?.closing !== '' && latestCount?.closing != null ? 'closing' : 'opening';
+    const latestExpectedQuantity = latestCountField === 'closing'
+      ? latestCount?.closingExpectedQuantity ?? latestCount?.expectedQuantity
+      : latestCount?.openingExpectedQuantity ?? latestCount?.expectedQuantity;
     return {
       ...row,
       staffCounts,
       currentStaffCount: staffCounts.find((count) => String(count.userId) === String(userId)) || null,
-      expectedQuantity: staffCounts.find((count) => count.closing !== '' && count.closing != null)?.expectedQuantity ?? null,
-      variance: (() => {
-        const firstCount = staffCounts.find((count) => count.closing !== '' && count.closing != null);
-        return firstCount?.expectedQuantity == null ? null : Number(firstCount.closing) - Number(firstCount.expectedQuantity);
-      })(),
+      expectedQuantity: latestExpectedQuantity ?? null,
+      variance: latestExpectedQuantity == null || latestCount?.[latestCountField] === '' || latestCount?.[latestCountField] == null
+        ? null
+        : Number(latestCount[latestCountField]) - Number(latestExpectedQuantity),
       confirmationStatus: inventoryCountStatus(staffCounts),
     };
   });
@@ -159,9 +156,13 @@ function sameInventoryCountItem(left, right) {
 
 function getShiftTransactionTotals(date, shift) {
   const { start, end } = restaurantDateBounds(date);
-  const shiftName = shift === 'evening' ? '%evening%' : '%morning%';
-  const staffUsers = db.prepare(`SELECT user_id FROM staff
-    WHERE user_id IS NOT NULL AND status != 'removed' AND lower(shift) LIKE ?`).all(shiftName).map((row) => row.user_id);
+  const staffUsers = shift === 'full_day'
+    ? db.prepare(`SELECT user_id FROM staff
+      WHERE user_id IS NOT NULL AND status != 'removed'
+        AND (lower(shift) LIKE '%full%day%' OR lower(shift) LIKE '%all%day%' OR lower(shift) LIKE '%whole%day%')`).all().map((row) => row.user_id)
+    : db.prepare(`SELECT user_id FROM staff
+      WHERE user_id IS NOT NULL AND status != 'removed' AND lower(shift) LIKE ?`)
+      .all(shift === 'evening' ? '%evening%' : '%morning%').map((row) => row.user_id);
   const totals = { cashSales: 0, mobileMoney: 0, nfc: 0, card: 0, bankTransfer: 0, other: 0 };
   if (!staffUsers.length) return totals;
   const placeholders = staffUsers.map(() => '?').join(',');
@@ -210,7 +211,7 @@ function mergeTransactionExpectations(reconciliation, totals) {
   return merged;
 }
 
-function getShiftPaymentReconciliation(date, shift, reconciliation, totals, userId) {
+function getShiftPaymentReconciliation(date, shift, reconciliation, totals, userId, includeStaffCounts = false) {
   const merged = mergeTransactionExpectations(reconciliation, totals);
   for (const channel of paymentCountChannels) {
     const row = { ...(merged[channel] || { expected: 0, actual: '', notes: '' }) };
@@ -230,7 +231,7 @@ function getShiftPaymentReconciliation(date, shift, reconciliation, totals, user
       countStatus: entries.length >= 2 ? (allMatch ? 'matched' : 'pending-discrepancy')
         : entries.length === 1 ? 'awaiting-second-staff' : 'awaiting-count',
       canSubmitCount: !ownEntry && entries.length < 2,
-      countEntries: entries.length >= 2 ? entries : [],
+      countEntries: entries.length >= 2 || includeStaffCounts ? entries : [],
     };
   }
   return merged;
@@ -372,7 +373,7 @@ router.put('/checklists/:date/:phase/:taskKey', authMiddleware, (req, res) => {
 
 router.get('/shift-handover', authMiddleware, (req, res) => {
   const date = businessDate(req.query.date) || restaurantTime().date;
-  const shift = ['morning', 'evening'].includes(req.query.shift) ? req.query.shift : 'morning';
+  const shift = ['morning', 'evening', 'full_day'].includes(req.query.shift) ? req.query.shift : 'morning';
   const row = db.prepare('SELECT * FROM shift_handover_records WHERE shift_date = ? AND shift = ?').get(date, shift);
   const handover = row ? {
     ...row,
@@ -394,7 +395,8 @@ router.get('/shift-handover', authMiddleware, (req, res) => {
   };
   const shiftTotals = getShiftTransactionTotals(date, shift);
   handover.reconciliation = getShiftPaymentReconciliation(
-    date, shift, handover.reconciliation, shiftTotals, req.user.id
+    date, shift, handover.reconciliation, shiftTotals, req.user.id,
+    ['admin', 'executive', 'manager'].includes(String(req.user.role || '').toLowerCase())
   );
   handover.inventoryCounts = decorateInventoryCounts(handover.inventoryCounts, req.user.id);
   res.json(handover);
@@ -403,7 +405,7 @@ router.get('/shift-handover', authMiddleware, (req, res) => {
 router.put('/shift-handover', authMiddleware, (req, res) => {
   const date = businessDate(req.body?.date);
   const shift = String(req.body?.shift || '').toLowerCase();
-  if (!date || !['morning', 'evening'].includes(shift)) return res.status(400).json({ error: 'A valid date and shift are required.' });
+  if (!date || !['morning', 'evening', 'full_day'].includes(shift)) return res.status(400).json({ error: 'A valid date and shift are required.' });
   if (!req.body?.reconciliation || typeof req.body.reconciliation !== 'object' || !Array.isArray(req.body.inventoryCounts)) {
     return res.status(400).json({ error: 'Payment reconciliation and inventory counts are required.' });
   }
@@ -447,6 +449,8 @@ router.put('/shift-handover', authMiddleware, (req, res) => {
       storageCounts: row?.storageCounts && typeof row.storageCounts === 'object' && !Array.isArray(row.storageCounts)
         ? row.storageCounts
         : null,
+      openingReason: String(row?.openingReason || '').trim().slice(0, 500),
+      closingReason: String(row?.closingReason || '').trim().slice(0, 500),
     };
   });
   if (normalizedCounts.some((row) => [row.opening, row.added, row.closing].some((value) => value !== '' && (!Number.isFinite(value) || value < 0)))) {
@@ -454,7 +458,6 @@ router.put('/shift-handover', authMiddleware, (req, res) => {
   }
   const notes = String(req.body?.notes || '').trim();
   const updatedInventoryIds = [];
-  const countedInventoryIds = [];
   const stockNotifications = [];
   try {
     const saveHandover = db.transaction(() => {
@@ -516,16 +519,45 @@ router.put('/shift-handover', authMiddleware, (req, res) => {
         const staffCounts = Array.isArray(savedItem.staffCounts) ? [...savedItem.staffCounts] : [];
         const staffCountIndex = staffCounts.findIndex((count) => String(count.userId) === String(req.user.id));
         const previousStaffCount = staffCountIndex >= 0 ? staffCounts[staffCountIndex] : null;
-        const expectedStock = savedItem.expectedQuantity
-          ?? staffCounts.find((count) => count.expectedQuantity != null)?.expectedQuantity
-          ?? Number(item.quantity);
+        const currentQuantity = Number(item.quantity || 0);
+        const previousAppliedAdded = Number(previousStaffCount?.appliedAdded || 0);
+        const addedQuantity = row.added === '' ? previousAppliedAdded : Number(row.added);
+        const prepDelta = addedQuantity - previousAppliedAdded;
+        const quantityAfterPrep = currentQuantity + prepDelta;
+        const sameCount = (value, previousValue) => value !== '' && previousValue !== '' && Number(value) === Number(previousValue);
+        const openingExpectedQuantity = row.opening === ''
+          ? null
+          : previousStaffCount && sameCount(row.opening, previousStaffCount.opening)
+            ? previousStaffCount.openingExpectedQuantity ?? previousStaffCount.expectedQuantity ?? currentQuantity
+            : currentQuantity;
+        const closingExpectedQuantity = row.closing === ''
+          ? null
+          : previousStaffCount
+            && sameCount(row.closing, previousStaffCount.closing)
+            && sameCount(addedQuantity, Number(previousStaffCount.added || 0))
+            ? previousStaffCount.closingExpectedQuantity ?? previousStaffCount.expectedQuantity ?? quantityAfterPrep
+            : quantityAfterPrep;
+        const openingVariance = openingExpectedQuantity == null ? 0 : Number(row.opening) - openingExpectedQuantity;
+        const closingVariance = closingExpectedQuantity == null ? 0 : Number(row.closing) - closingExpectedQuantity;
+        if (Math.abs(openingVariance) >= 1e-9 && !row.openingReason) {
+          throw Object.assign(new Error(`Explain why ${row.item} opening count differs from live stock.`), { status: 400 });
+        }
+        if (Math.abs(closingVariance) >= 1e-9 && !row.closingReason) {
+          throw Object.assign(new Error(`Explain why ${row.item} closing count differs from live stock.`), { status: 400 });
+        }
+        const expectedQuantity = closingExpectedQuantity ?? openingExpectedQuantity ?? currentQuantity;
         const currentStaffCount = {
           userId: Number(req.user.id),
           staffName: req.user?.name || req.user?.username || 'Staff',
           opening: row.opening,
-          added: row.added,
+          openingExpectedQuantity,
+          openingReason: row.openingReason,
+          added: addedQuantity,
+          appliedAdded: addedQuantity,
           closing: row.closing,
-          expectedQuantity: previousStaffCount?.expectedQuantity ?? expectedStock,
+          closingExpectedQuantity,
+          closingReason: row.closingReason,
+          expectedQuantity,
           status: row.status,
           storageCounts: row.storageCounts,
           countedAt: now,
@@ -536,11 +568,6 @@ router.put('/shift-handover', authMiddleware, (req, res) => {
           else staffCounts.push(currentStaffCount);
         }
         const confirmationStatus = inventoryCountStatus(staffCounts);
-        const closingCounts = staffCounts.filter((count) => count.closing !== '' && count.closing != null);
-        const previousConfirmationStatus = inventoryCountStatus(savedItem.staffCounts || []);
-        const shouldApplyClosing = confirmationStatus === 'confirmed' || confirmationStatus === 'confirmed-variance';
-        const expectedQuantity = closingCounts[0]?.expectedQuantity ?? expectedStock;
-        const variance = closingCounts.length ? Number(closingCounts[0].closing) - Number(expectedQuantity) : 0;
         const notifyCountVariance = (title, message) => {
           for (const audience of [
             { audienceUserId: req.user.id, audienceRole: null },
@@ -558,17 +585,16 @@ router.put('/shift-handover', authMiddleware, (req, res) => {
             stockNotifications.push(db.prepare('SELECT * FROM notifications WHERE id = ?').get(result.lastInsertRowid));
           }
         };
-        if (hasCount && closingCounts.length && Math.abs(variance) >= 1e-9) {
+        if (hasCount && Math.abs(openingVariance) >= 1e-9) {
           notifyCountVariance(
-            `Stock count variance: ${item.name}`,
-            `${date} ${shift} shift: staff counted ${closingCounts[0].closing} ${item.unit}; system expected ${expectedQuantity} ${item.unit}. Verify stock before reconciling.`
+            `Opening stock variance: ${item.name}`,
+            `${date} ${shift} shift: ${currentStaffCount.staffName} counted ${row.opening} ${item.unit}; live stock was ${openingExpectedQuantity} ${item.unit}. Reason: ${row.openingReason}`
           );
         }
-        if (hasCount && confirmationStatus === 'mismatch') {
-          const countedValues = closingCounts.map((count) => `${count.staffName}: ${count.closing} ${item.unit}`).join(' vs ');
+        if (hasCount && Math.abs(closingVariance) >= 1e-9) {
           notifyCountVariance(
-            `Stock count disagreement: ${item.name}`,
-            `${date} ${shift} shift: ${countedValues}. Recount together; system stock has not been changed.`
+            `Closing stock variance: ${item.name}`,
+            `${date} ${shift} shift: ${currentStaffCount.staffName} counted ${row.closing} ${item.unit}; live stock after prep was ${closingExpectedQuantity} ${item.unit}. Reason: ${row.closingReason}`
           );
         }
         const updatedRow = {
@@ -578,62 +604,38 @@ router.put('/shift-handover', authMiddleware, (req, res) => {
           inventoryId: item.id,
           expectedQuantity,
           staffCounts,
+          opening: row.opening,
+          added: addedQuantity,
+          closing: row.closing,
+          storageCounts: row.storageCounts,
+          status: row.status,
         };
-        if (closingCounts.length) {
-          updatedRow.closing = Number(closingCounts[0].closing);
-          updatedRow.status = closingCounts[0].status;
-        }
-        let confirmedStorage = null;
-        if (shouldApplyClosing) {
-          const appliedCount = closingCounts[0];
-          const appliedClosing = Number(appliedCount.closing);
-          updatedRow.opening = row.opening;
-          updatedRow.added = row.added;
-          updatedRow.closing = appliedClosing;
-          updatedRow.status = row.status;
-          confirmedStorage = appliedCount.storageCounts
-            ? Object.fromEntries(inventoryStorageColumns.map((column) => [column, Number(appliedCount.storageCounts[column])]))
-            : getStorageAfterConsumption(item, Math.max(0, Number(item.quantity) - appliedClosing), appliedClosing);
-          updatedRow.storageCounts = {
-            ...confirmedStorage,
-            unassigned: Math.max(0, appliedClosing - inventoryStorageColumns.reduce((sum, column) => sum + confirmedStorage[column], 0)),
-          };
-          const storageChanged = inventoryStorageColumns.some((column) => Number(item[column] || 0) !== confirmedStorage[column]);
-          const quantityChanged = Math.abs(Number(item.quantity) - appliedClosing) > 1e-9;
-          if (quantityChanged || storageChanged) {
-            db.prepare('UPDATE inventory SET quantity = ?, back_freezer_chiller = ?, refrigerator = ?, front_sandwich = ?, front_pizza = ?, front_burger = ? WHERE id = ?')
-              .run(appliedClosing, confirmedStorage.back_freezer_chiller, confirmedStorage.refrigerator, confirmedStorage.front_sandwich, confirmedStorage.front_pizza, confirmedStorage.front_burger, item.id);
-            if (quantityChanged || storageChanged) updatedInventoryIds.push(item.id);
-          }
-          if (previousConfirmationStatus !== 'confirmed' && previousConfirmationStatus !== 'confirmed-variance') {
-            recordInventoryMovement(db, {
-              inventoryId: item.id,
-              itemName: item.name,
-              movementType: 'shift_count',
-              quantityBefore: item.quantity,
-              quantityAfter: appliedClosing,
-              unitBefore: item.unit,
-              referenceType: 'shift_handover',
-              referenceId: `${date}:${shift}`,
-              note: Math.abs(variance) >= 1e-9
-                ? `Two staff counts confirmed; physical count variance ${variance > 0 ? '+' : ''}${variance} ${item.unit}`
-                : 'Two staff counts confirmed against expected stock',
-              actor: req.user,
-              createdAt: now,
-            });
-          }
+        if (Math.abs(prepDelta) >= 1e-9) {
+          db.prepare('UPDATE inventory SET quantity = ? WHERE id = ?').run(quantityAfterPrep, item.id);
+          updatedInventoryIds.push(item.id);
+          recordInventoryMovement(db, {
+            inventoryId: item.id,
+            itemName: item.name,
+            movementType: 'shift_prep_added',
+            quantityBefore: currentQuantity,
+            quantityAfter: quantityAfterPrep,
+            unitBefore: item.unit,
+            referenceType: 'shift_handover',
+            referenceId: `${date}:${shift}:${req.user.id}`,
+            note: `${shift} shift prep entry ${prepDelta > 0 ? 'added' : 'corrected by'} ${prepDelta > 0 ? '+' : ''}${prepDelta} ${item.unit}`,
+            actor: req.user,
+            createdAt: now,
+          });
           stockNotifications.push(...recordInventoryStockAlerts(
             item,
-            { ...item, quantity: appliedClosing },
-            confirmationStatus === 'confirmed'
-              ? `after the ${shift} shift count was confirmed`
-              : `after the first ${shift} shift count was recorded`,
+            { ...item, quantity: quantityAfterPrep },
+            `after the ${shift} shift prep entry`,
             now
           ));
         }
         if (hasCount) {
           const summarizeCount = (count) => count
-            ? `opening ${count.opening === '' ? '—' : count.opening}, added ${count.added === '' ? '—' : count.added}, closing ${count.closing === '' ? '—' : count.closing} ${item.unit || row.unit}${count.storageCounts ? `, storage ${shiftStorageCountColumns.map((column) => `${column} ${count.storageCounts[column]}`).join(', ')}` : ''}`
+            ? `opening ${count.opening === '' ? '—' : count.opening} (system ${count.openingExpectedQuantity ?? count.expectedQuantity ?? '—'}), prep ${count.added || 0}, closing ${count.closing === '' ? '—' : count.closing} (system ${count.closingExpectedQuantity ?? count.expectedQuantity ?? '—'}) ${item.unit || row.unit}; reasons: opening "${count.openingReason || ''}", closing "${count.closingReason || ''}"${count.storageCounts ? `, storage ${shiftStorageCountColumns.map((column) => `${column} ${count.storageCounts[column]}`).join(', ')}` : ''}`
             : 'not recorded';
           const changes = {
             shiftCount: {
@@ -641,19 +643,18 @@ router.put('/shift-handover', authMiddleware, (req, res) => {
               to: `${date} ${shift}: ${summarizeCount(currentStaffCount)} (${confirmationStatus})`,
             },
           };
-          if (shouldApplyClosing && Math.abs(Number(item.quantity) - Number(updatedRow.closing)) > 1e-9) {
-            changes.quantity = { from: item.quantity, to: updatedRow.closing };
+          if (Math.abs(prepDelta) >= 1e-9) {
+            changes.quantity = { from: currentQuantity, to: quantityAfterPrep };
             changes.reason = {
-              from: null,
-              to: confirmationStatus === 'confirmed'
-                ? `${shift} shift count confirmed by multiple staff`
-                : confirmationStatus === 'confirmed-variance'
-                  ? `${shift} shift count confirmed by multiple staff with a variance of ${variance} ${item.unit}`
-                  : 'not reconciled until a second staff member confirms the count',
+              from: previousAppliedAdded,
+              to: `${addedQuantity} prep added (${prepDelta > 0 ? '+' : ''}${prepDelta} ${item.unit})`,
             };
           }
-          if (confirmedStorage && inventoryStorageColumns.some((column) => Number(item[column] || 0) !== confirmedStorage[column])) {
-            changes.storage = Object.fromEntries(inventoryStorageColumns.filter((column) => Number(item[column] || 0) !== confirmedStorage[column]).map((column) => [column, { from: item[column] || 0, to: confirmedStorage[column] }]));
+          if (Math.abs(openingVariance) >= 1e-9) {
+            changes.openingVariance = { expected: openingExpectedQuantity, counted: row.opening, reason: row.openingReason };
+          }
+          if (Math.abs(closingVariance) >= 1e-9) {
+            changes.closingVariance = { expected: closingExpectedQuantity, counted: row.closing, reason: row.closingReason };
           }
           db.prepare(`INSERT INTO inventory_audit
             (inventory_id, action, changed_by_id, changed_by_name, changed_by_role, changes, created_at)
@@ -665,7 +666,6 @@ router.put('/shift-handover', authMiddleware, (req, res) => {
             JSON.stringify(changes),
             now
           );
-          countedInventoryIds.push(item.id);
         }
         normalizedCounts[index] = updatedRow;
       }
@@ -683,7 +683,7 @@ router.put('/shift-handover', authMiddleware, (req, res) => {
     return res.status(error.status || 400).json({ error: error.message || 'Shift handover could not be saved.' });
   }
   broadcast('business:updated', { type: 'shift_handover_saved', date, shift });
-  if (countedInventoryIds.length) broadcast('inventory:updated', { action: 'handover-counted', items: countedInventoryIds });
+  if (updatedInventoryIds.length) broadcast('inventory:updated', { action: 'shift-prep-added', items: updatedInventoryIds });
   stockNotifications.forEach((notification) => broadcast('notification:created', notification));
   const reconciledCounts = getShiftPaymentReconciliation(date, shift, reconciliationData, shiftTotals, req.user.id);
   res.json({ date, shift, managerOut, managerIn, reconciliation: reconciledCounts, inventoryCounts: decorateInventoryCounts(normalizedCounts, req.user.id), notes, updatedAt: now, updatedInventoryItems: updatedInventoryIds.length });

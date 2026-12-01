@@ -6,7 +6,7 @@ import path from 'node:path';
 import express from 'express';
 import test from 'node:test';
 
-test('handover counts alert on stock variance, apply only verified counts, and track sales usage', async () => {
+test('handover records independent stock observations and applies prep additions idempotently', async () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'wrap-roll-inventory-workflows-'));
   const previousPath = process.env.DB_PATH;
   let setupDb;
@@ -134,24 +134,38 @@ test('handover counts alert on stock variance, apply only verified counts, and t
       method: 'PUT', headers: requestHeaders,
       body: JSON.stringify({ date: '2026-10-10', shift: 'morning', reconciliation: {}, inventoryCounts }),
     });
-    const saved = await saveHandover([{ item: 'Test Mozzarella', unit: 'kg', closing: 4 }]);
+    const mozzarellaCount = ({ opening = '', added = '', closing = '', openingReason = '', closingReason = '' } = {}) => ({
+      item: 'Test Mozzarella', unit: 'kg', opening, added, closing, openingReason, closingReason,
+    });
+    const missingClosingReason = await saveHandover([mozzarellaCount({ closing: 4 })]);
+    assert.equal(missingClosingReason.status, 400);
+    const missingOpeningReason = await saveHandover([mozzarellaCount({ opening: 8 })]);
+    assert.equal(missingOpeningReason.status, 400);
+    const saved = await saveHandover([mozzarellaCount({
+      opening: 8,
+      openingReason: 'Opening check below expected stock',
+      closing: 4,
+      closingReason: 'Physical count below live stock',
+    })]);
     assert.equal(saved.status, 200);
     const savedBody = await saved.json();
     assert.equal(savedBody.updatedInventoryItems, 0);
-    assert.equal(savedBody.inventoryCounts[0].confirmationStatus, 'pending-confirmation');
+    assert.equal(savedBody.inventoryCounts[0].confirmationStatus, 'variance');
     assert.equal(savedBody.inventoryCounts[0].closing, 4);
     assert.equal(savedBody.inventoryCounts[0].expectedQuantity, 10);
     assert.equal(savedBody.inventoryCounts[0].variance, -6);
+    assert.equal(savedBody.inventoryCounts[0].currentStaffCount.openingReason, 'Opening check below expected stock');
+    assert.equal(savedBody.inventoryCounts[0].currentStaffCount.closingReason, 'Physical count below live stock');
     assert.equal(db.prepare('SELECT quantity FROM inventory WHERE id = ?').get(mozzarellaId).quantity, 10);
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM inventory_audit WHERE inventory_id = ?').get(mozzarellaId).count, 1);
     assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM notifications
-      WHERE title = 'Stock count variance: Test Mozzarella' AND audience_user_id = ?`).get(userId).count, 1);
+      WHERE title = 'Opening stock variance: Test Mozzarella' AND audience_user_id = ?`).get(userId).count, 1);
 
     const storageCountId = db.prepare(`INSERT INTO inventory
       (name, quantity, unit, threshold, back_freezer_chiller, refrigerator, front_sandwich, front_pizza, front_burger)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run('Storage Count Test', 10, 'kg', 1, 5, 2, 1, 1, 1).lastInsertRowid;
-    const saveStorageCount = (storageCounts, requestHeaders = headers) => fetch(`${base}/business/shift-handover`, {
+    const saveStorageCount = (storageCounts, requestHeaders = headers, closingReason = 'Physical storage count differs from live stock') => fetch(`${base}/business/shift-handover`, {
       method: 'PUT',
       headers: requestHeaders,
       body: JSON.stringify({
@@ -165,6 +179,7 @@ test('handover counts alert on stock variance, apply only verified counts, and t
           opening: '',
           added: '',
           closing: '4',
+          closingReason,
           storageCounts,
           status: 'ok',
         }],
@@ -182,6 +197,8 @@ test('handover counts alert on stock variance, apply only verified counts, and t
     assert.equal(incompleteStorageCount.status, 400);
     const storageTotalMismatch = await saveStorageCount({ ...firstStorageCount, unassigned: 1 });
     assert.equal(storageTotalMismatch.status, 400);
+    const missingStorageVarianceReason = await saveStorageCount(firstStorageCount, headers, '');
+    assert.equal(missingStorageVarianceReason.status, 400);
     const firstStorageSave = await saveStorageCount(firstStorageCount);
     assert.equal(firstStorageSave.status, 200);
     assert.equal((await firstStorageSave.json()).inventoryCounts[0].currentStaffCount.storageCounts.front_sandwich, 0.5);
@@ -196,11 +213,12 @@ test('handover counts alert on stock variance, apply only verified counts, and t
       storedLocations.front_burger,
     ], [10, 5, 2, 1, 1, 1]);
     const wrongLocationCount = await saveStorageCount({ ...firstStorageCount, front_pizza: 0.75, unassigned: 0.25 }, confirmingHeaders);
-    assert.equal((await wrongLocationCount.json()).inventoryCounts[0].confirmationStatus, 'mismatch');
+    assert.equal((await wrongLocationCount.json()).inventoryCounts[0].confirmationStatus, 'variance');
     const confirmedStorageCount = await saveStorageCount(firstStorageCount, confirmingHeaders);
     const confirmedStorageBody = await confirmedStorageCount.json();
-    assert.equal(confirmedStorageBody.inventoryCounts[0].confirmationStatus, 'confirmed-variance');
-    assert.equal(confirmedStorageBody.updatedInventoryItems, 1);
+    assert.equal(confirmedStorageBody.inventoryCounts[0].confirmationStatus, 'variance');
+    assert.equal(confirmedStorageBody.inventoryCounts[0].staffCounts.length, 2, 'both staff observations are visible without requiring agreement');
+    assert.equal(confirmedStorageBody.updatedInventoryItems, 0);
     const confirmedLocations = db.prepare(`SELECT quantity, back_freezer_chiller, refrigerator, front_sandwich, front_pizza, front_burger
       FROM inventory WHERE id = ?`).get(storageCountId);
     assert.deepEqual([
@@ -210,71 +228,88 @@ test('handover counts alert on stock variance, apply only verified counts, and t
       confirmedLocations.front_sandwich,
       confirmedLocations.front_pizza,
       confirmedLocations.front_burger,
-    ], [4, 1, 1, 0.5, 0.5, 0.5]);
+    ], [10, 5, 2, 1, 1, 1]);
 
-    const mismatched = await saveHandover([{ item: 'Test Mozzarella', unit: 'kg', closing: 3 }], confirmingHeaders);
+    const mismatched = await saveHandover([mozzarellaCount({ closing: 3, closingReason: 'Second staff member sees lower stock' })], confirmingHeaders);
     assert.equal(mismatched.status, 200);
     const mismatchedBody = await mismatched.json();
-    assert.equal(mismatchedBody.inventoryCounts[0].confirmationStatus, 'mismatch');
-    assert.equal(mismatchedBody.inventoryCounts[0].closing, 4, 'the first physical count remains visible while staff counts disagree');
+    assert.equal(mismatchedBody.inventoryCounts[0].confirmationStatus, 'variance');
+    assert.equal(mismatchedBody.inventoryCounts[0].staffCounts.length, 2, 'staff counts remain independent and visible');
+    assert.equal(mismatchedBody.inventoryCounts[0].staffCounts[0].closing, 4);
     assert.equal(mismatchedBody.inventoryCounts[0].currentStaffCount.closing, 3, 'the second staff member retains their independent count');
     assert.equal(mismatchedBody.updatedInventoryItems, 0);
     assert.equal(db.prepare('SELECT quantity FROM inventory WHERE id = ?').get(mozzarellaId).quantity, 10);
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM inventory_audit WHERE inventory_id = ?').get(mozzarellaId).count, 2);
+    const visibleCountsResponse = await fetch(`${base}/business/shift-handover?date=2026-10-10&shift=morning`, { headers: kitchenHeaders });
+    assert.equal(visibleCountsResponse.status, 200);
+    const visibleCounts = await visibleCountsResponse.json();
+    assert.equal(visibleCounts.inventoryCounts.find((row) => row.inventoryId === mozzarellaId).staffCounts.length, 2);
 
-    const confirmed = await saveHandover([{ item: 'Test Mozzarella', unit: 'kg', closing: 4 }], confirmingHeaders);
-    const confirmedBody = await confirmed.json();
-    assert.equal(confirmedBody.inventoryCounts[0].confirmationStatus, 'confirmed-variance');
-    assert.equal(confirmedBody.updatedInventoryItems, 1);
-    assert.equal(db.prepare('SELECT quantity FROM inventory WHERE id = ?').get(mozzarellaId).quantity, 4);
+    const sameManagerCount = await saveHandover([mozzarellaCount({
+      opening: 8,
+      openingReason: 'Opening check below expected stock',
+      closing: 4,
+      closingReason: 'Physical count below live stock',
+    })]);
+    assert.equal((await sameManagerCount.json()).updatedInventoryItems, 0);
+    assert.equal(db.prepare('SELECT quantity FROM inventory WHERE id = ?').get(mozzarellaId).quantity, 10);
     assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM inventory_movements
-      WHERE inventory_id = ? AND movement_type = 'shift_count'`).get(mozzarellaId).count, 1);
-    assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM notifications
-      WHERE title = 'Stock count disagreement: Test Mozzarella'`).get().count, 2);
+      WHERE inventory_id = ? AND movement_type = 'shift_count'`).get(mozzarellaId).count, 0);
     const firstCountAudit = JSON.parse(db.prepare('SELECT changes FROM inventory_audit WHERE inventory_id = ? ORDER BY id LIMIT 1').get(mozzarellaId).changes);
-    assert.match(firstCountAudit.shiftCount.to, /2026-10-10 morning:.*closing 4 kg.*pending-confirmation/);
+    assert.equal(firstCountAudit.closingVariance.reason, 'Physical count below live stock');
 
-    const lowStockHandover = await saveHandover([{ item: 'Test Mozzarella', unit: 'kg', closing: 2 }]);
+    const lowStockHandover = await saveHandover([mozzarellaCount({ closing: 2, closingReason: 'Staff observed low stock' })]);
     assert.equal(lowStockHandover.status, 200);
-    assert.equal((await lowStockHandover.json()).inventoryCounts[0].confirmationStatus, 'mismatch');
-    assert.equal(db.prepare('SELECT quantity FROM inventory WHERE id = ?').get(mozzarellaId).quantity, 4);
-    const lowStockConfirmation = await saveHandover([{ item: 'Test Mozzarella', unit: 'kg', closing: 2 }], confirmingHeaders);
+    assert.equal((await lowStockHandover.json()).inventoryCounts[0].confirmationStatus, 'variance');
+    assert.equal(db.prepare('SELECT quantity FROM inventory WHERE id = ?').get(mozzarellaId).quantity, 10);
+    const lowStockConfirmation = await saveHandover([mozzarellaCount({ closing: 2, closingReason: 'Staff observed low stock' })], confirmingHeaders);
     assert.equal(lowStockConfirmation.status, 200);
-    assert.equal(db.prepare('SELECT quantity FROM inventory WHERE id = ?').get(mozzarellaId).quantity, 2);
-    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM notifications WHERE title = 'Low stock: Test Mozzarella'").get().count, 1);
-    assert.equal(db.prepare("SELECT audience_role FROM notifications WHERE title = 'Low stock: Test Mozzarella'").get().audience_role, null);
-    const kitchenNotificationsResponse = await fetch(`${base}/notifications`, { headers: kitchenHeaders });
-    assert.equal(kitchenNotificationsResponse.status, 200);
-    assert.ok((await kitchenNotificationsResponse.json()).some((notification) => notification.title === 'Low stock: Test Mozzarella'));
+    assert.equal(db.prepare('SELECT quantity FROM inventory WHERE id = ?').get(mozzarellaId).quantity, 10);
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM notifications WHERE title = 'Low stock: Test Mozzarella'").get().count, 0);
+    const staffVarianceNotifications = await fetch(`${base}/notifications`, { headers: confirmingHeaders });
+    assert.equal(staffVarianceNotifications.status, 200);
+    assert.ok((await staffVarianceNotifications.json()).some((notification) => notification.title === 'Closing stock variance: Test Mozzarella'));
 
     const pizzaPrepId = db.prepare('INSERT INTO inventory (name, quantity, unit, threshold) VALUES (?, ?, ?, ?)').run('Test Pizza Prep', 1, 'portion', 0).lastInsertRowid;
-    const countPizzaPrep = (requestHeaders) => saveHandover([
-      { item: 'Test Mozzarella', unit: 'kg', closing: 2 },
-      { inventoryId: pizzaPrepId, item: 'Test Pizza Prep', unit: 'portion', closing: 0 },
+    const countPizzaPrep = (added, requestHeaders = headers, closing = 0) => saveHandover([
+      { inventoryId: pizzaPrepId, item: 'Test Pizza Prep', unit: 'portion', added, closing, closingReason: 'Physical close differs from system quantity' },
     ], requestHeaders);
-    const firstPizzaPrepCount = await countPizzaPrep(headers);
+    const firstPizzaPrepCount = await countPizzaPrep(2);
     assert.equal(firstPizzaPrepCount.status, 200);
-    assert.equal(db.prepare('SELECT quantity FROM inventory WHERE id = ?').get(pizzaPrepId).quantity, 1);
-    const secondPizzaPrepCount = await countPizzaPrep(confirmingHeaders);
+    assert.equal((await firstPizzaPrepCount.json()).updatedInventoryItems, 1);
+    assert.equal(db.prepare('SELECT quantity FROM inventory WHERE id = ?').get(pizzaPrepId).quantity, 3);
+    assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM inventory_movements
+      WHERE inventory_id = ? AND movement_type = 'shift_prep_added'`).get(pizzaPrepId).count, 1);
+    const repeatedPrepCount = await countPizzaPrep(2);
+    assert.equal((await repeatedPrepCount.json()).updatedInventoryItems, 0);
+    assert.equal(db.prepare('SELECT quantity FROM inventory WHERE id = ?').get(pizzaPrepId).quantity, 3, 'resaving the same prep count cannot add it twice');
+    const blankPrepCount = await countPizzaPrep('');
+    assert.equal((await blankPrepCount.json()).updatedInventoryItems, 0);
+    assert.equal(db.prepare('SELECT quantity FROM inventory WHERE id = ?').get(pizzaPrepId).quantity, 3, 'a blank prep field does not silently reverse previously applied prep');
+    const correctedPrepCount = await countPizzaPrep(3);
+    assert.equal((await correctedPrepCount.json()).updatedInventoryItems, 1);
+    assert.equal(db.prepare('SELECT quantity FROM inventory WHERE id = ?').get(pizzaPrepId).quantity, 4, 'editing the cumulative prep amount applies only its delta');
+    assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM inventory_movements
+      WHERE inventory_id = ? AND movement_type = 'shift_prep_added'`).get(pizzaPrepId).count, 2);
+    const secondPizzaPrepCount = await countPizzaPrep('', confirmingHeaders, 2);
     assert.equal(secondPizzaPrepCount.status, 200);
-    assert.equal(db.prepare('SELECT quantity FROM inventory WHERE id = ?').get(pizzaPrepId).quantity, 0);
-    assert.equal(db.prepare("SELECT audience_role FROM notifications WHERE title = 'Out of stock: Test Pizza Prep'").get().audience_role, null);
+    assert.equal(db.prepare('SELECT quantity FROM inventory WHERE id = ?').get(pizzaPrepId).quantity, 4, 'physical closing counts do not change inventory');
 
     const selectedInventoryItem = await saveHandover([
-      { item: 'Test Mozzarella', unit: 'kg', closing: 2 },
+      mozzarellaCount(),
       { inventoryId: flourId, item: 'Test Flour', unit: 'kg', opening: '', added: '', closing: '' },
-      { inventoryId: pizzaPrepId, item: 'Test Pizza Prep', unit: 'portion', closing: 0 },
+      { inventoryId: pizzaPrepId, item: 'Test Pizza Prep', unit: 'portion', opening: '', added: '', closing: '' },
     ], confirmingHeaders);
     assert.equal(selectedInventoryItem.status, 200);
     assert.ok((await selectedInventoryItem.json()).inventoryCounts.some((row) => row.inventoryId === flourId));
 
     const failedHandover = await saveHandover([
-      { item: 'Test Mozzarella', unit: 'kg', closing: 1 },
-      { inventoryId: pizzaPrepId, item: 'Test Pizza Prep', unit: 'portion', closing: 0 },
-      { item: 'Missing Stock Item', unit: 'pcs', closing: 2 },
+      mozzarellaCount({ closing: 1, closingReason: 'Staff observed a shortage' }),
+      { inventoryId: pizzaPrepId, item: 'Test Pizza Prep', unit: 'portion', added: '', closing: 0, closingReason: 'Prep count observed' },
+      { item: 'Missing Stock Item', unit: 'pcs', closing: 2, closingReason: 'Physical count differs' },
     ]);
     assert.equal(failedHandover.status, 400);
-    assert.equal(db.prepare('SELECT quantity FROM inventory WHERE id = ?').get(mozzarellaId).quantity, 2);
+    assert.equal(db.prepare('SELECT quantity FROM inventory WHERE id = ?').get(mozzarellaId).quantity, 10);
 
     const addPaidOrder = (id, orderType) => {
       db.prepare(`INSERT INTO orders (id, order_type, subtotal, tax, total, payment_status, status, created_at, updated_at)

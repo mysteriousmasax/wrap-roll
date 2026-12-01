@@ -14,6 +14,7 @@ import { authMiddleware, requireRole } from '../middleware/auth.js';
 import { calculateDailyStockSummary } from '../utils/dailyStockReport.js';
 import { getOrders } from '../utils/orders.js';
 import { restaurantDateBounds, restaurantTime } from '../utils/localTime.js';
+import { settledSalesFilter } from '../utils/settledSales.js';
 import { generateOfflineAgentReply, generateOperationsReport, generateStaffAssistantReply } from '../utils/gemini.js';
 import { aiProvider, recordAiActivity } from '../utils/aiActivity.js';
 import { broadcast } from '../ws.js';
@@ -21,17 +22,6 @@ import { getStockUnitConversionFactor } from '../../src/utils/stockUnits.js';
 
 const router = Router();
 const logoPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../public/wrap-roll-logo-lockup-transparent.png');
-const settledSalesFilter = (alias = '') => {
-  const orderId = alias ? `${alias}id` : 'orders.id';
-  return `${alias}status != 'cancelled' AND (
-    ${alias}payment_status IN ('paid', 'completed')
-    OR EXISTS (
-      SELECT 1 FROM payments settled_payment
-      WHERE settled_payment.order_id = ${orderId}
-        AND settled_payment.status IN ('paid', 'completed')
-    )
-  )`;
-};
 
 function parseJson(value, fallback) {
   try { return JSON.parse(value || ''); } catch { return fallback; }
@@ -73,6 +63,59 @@ router.get('/recent-orders', authMiddleware, (req, res) => {
     createdAt: order.created_at,
     items: itemsByOrder.get(order.id),
   })));
+});
+
+router.get('/customer-locations', authMiddleware, requireRole('admin', 'executive', 'manager'), (_req, res) => {
+  const settings = Object.fromEntries(db.prepare(`SELECT key, value FROM settings
+    WHERE key IN ('branch_location', 'roadside_pickup_latitude', 'roadside_pickup_longitude')`)
+    .all().map(({ key, value }) => [key, value]));
+  const restaurantLatitude = settings.roadside_pickup_latitude?.trim() ? Number(settings.roadside_pickup_latitude) : NaN;
+  const restaurantLongitude = settings.roadside_pickup_longitude?.trim() ? Number(settings.roadside_pickup_longitude) : NaN;
+  const restaurant = {
+    label: settings.branch_location || 'Wrap & Roll restaurant',
+    latitude: Number.isFinite(restaurantLatitude) && restaurantLatitude >= -90 && restaurantLatitude <= 90 ? restaurantLatitude : -6.7594617,
+    longitude: Number.isFinite(restaurantLongitude) && restaurantLongitude >= -180 && restaurantLongitude <= 180 ? restaurantLongitude : 39.2517226,
+  };
+  const classifiedOrders = `WITH classified_orders AS (
+    SELECT orders.id, orders.customer_id, orders.delivery_latitude, orders.delivery_longitude,
+      CASE
+        WHEN lower(orders.order_type) IN ('dine-in', 'dine-in-postpay') OR orders.dine_in_tab_id IS NOT NULL THEN 'dine-in'
+        WHEN lower(orders.order_type) IN ('takeout', 'takeaway', 'pickup', 'pick-up', 'curbside')
+          OR orders.fulfillment_mode = 'roadside_handoff' THEN 'takeout'
+        ELSE 'delivery'
+      END AS location_type,
+      CASE WHEN orders.customer_id IS NOT NULL THEN 'customer:' || orders.customer_id ELSE 'order:' || orders.id END AS customer_key
+    FROM orders
+    WHERE ${settledSalesFilter()}
+  )`;
+  const totals = db.prepare(`${classifiedOrders}
+    SELECT COUNT(*) AS orders,
+      COUNT(DISTINCT customer_key) AS customers,
+      SUM(CASE WHEN location_type = 'delivery' THEN 1 ELSE 0 END) AS deliveryOrders,
+      COUNT(DISTINCT CASE WHEN location_type = 'delivery' THEN customer_key END) AS deliveryCustomers,
+      SUM(CASE WHEN location_type = 'dine-in' THEN 1 ELSE 0 END) AS dineInOrders,
+      COUNT(DISTINCT CASE WHEN location_type = 'dine-in' THEN customer_key END) AS dineInCustomers,
+      SUM(CASE WHEN location_type = 'takeout' THEN 1 ELSE 0 END) AS takeoutOrders,
+      COUNT(DISTINCT CASE WHEN location_type = 'takeout' THEN customer_key END) AS takeoutCustomers,
+      SUM(CASE WHEN location_type = 'delivery' AND
+        (delivery_latitude IS NULL OR delivery_longitude IS NULL
+          OR delivery_latitude NOT BETWEEN -90 AND 90 OR delivery_longitude NOT BETWEEN -180 AND 180)
+        THEN 1 ELSE 0 END) AS unmappedDeliveryOrders
+    FROM classified_orders`).get();
+  const locations = db.prepare(`${classifiedOrders}
+    SELECT ROUND(delivery_latitude, 4) AS latitude, ROUND(delivery_longitude, 4) AS longitude,
+      COUNT(*) AS orders, COUNT(DISTINCT customer_key) AS customers, 'delivery' AS type
+    FROM classified_orders
+    WHERE location_type = 'delivery'
+      AND delivery_latitude BETWEEN -90 AND 90
+      AND delivery_longitude BETWEEN -180 AND 180
+    GROUP BY ROUND(delivery_latitude, 4), ROUND(delivery_longitude, 4)`).all();
+
+  res.json({
+    restaurant,
+    totals: Object.fromEntries(Object.entries(totals).map(([key, value]) => [key, Number(value || 0)])),
+    locations,
+  });
 });
 
 function buildRangeSeries(rows, formatLabel) {
@@ -234,10 +277,13 @@ function getIngredientUsage(reportDate) {
 }
 
 function getOperationalSummaries(requestedDate = '') {
-  const now = new Date();
-  const latestOrderDay = db.prepare(`SELECT MAX(substr(created_at, 1, 10)) AS day FROM orders WHERE ${settledSalesFilter()}`).get()?.day;
-  const reportDate = /^\d{4}-\d{2}-\d{2}$/.test(requestedDate) ? requestedDate : (latestOrderDay || now.toISOString().slice(0, 10));
+  const latestOrder = db.prepare(`SELECT created_at FROM orders
+    WHERE created_at IS NOT NULL AND ${settledSalesFilter()}
+    ORDER BY created_at DESC LIMIT 1`).get();
+  const latestOrderDay = latestOrder ? restaurantTime(new Date(latestOrder.created_at)).date : '';
+  const reportDate = /^\d{4}-\d{2}-\d{2}$/.test(requestedDate) ? requestedDate : (latestOrderDay || restaurantTime().date);
   const reportDateValue = new Date(`${reportDate}T00:00:00Z`);
+  const { start: reportStart, end: reportEnd } = restaurantDateBounds(reportDate);
   const weekStart = new Date(reportDateValue);
   weekStart.setUTCDate(weekStart.getUTCDate() - 6);
   const weekStartValue = weekStart.toISOString().slice(0, 10);
@@ -257,10 +303,10 @@ function getOperationalSummaries(requestedDate = '') {
     INNER JOIN orders o ON o.id = oi.order_id
     LEFT JOIN users u ON u.id = o.staff_id
     LEFT JOIN inventory i ON LOWER(TRIM(i.name)) = LOWER(TRIM(oi.name))
-    WHERE substr(o.created_at, 1, 10) = ? AND ${settledSalesFilter('o.')}
+    WHERE o.created_at >= ? AND o.created_at < ? AND ${settledSalesFilter('o.')}
     GROUP BY oi.name, oi.price, oi.modifiers, i.quantity
-    ORDER BY total DESC LIMIT 24
-  `).all(reportDate);
+    ORDER BY total DESC
+  `).all(reportStart, reportEnd);
   const savedPetty = db.prepare("SELECT payload, checked_by_name, approved_by_name FROM operational_summaries WHERE summary_type = 'petty_cash' AND report_date = ?").get(reportDate);
   const savedDaily = db.prepare("SELECT payload, checked_by_name, approved_by_name FROM operational_summaries WHERE summary_type = 'daily_sales' AND report_date = ?").get(reportDate);
   const savedStock = db.prepare("SELECT payload, checked_by_name, approved_by_name, checked_at, approved_at FROM operational_summaries WHERE summary_type = 'daily_stock' AND report_date = ?").get(reportDate);
@@ -285,14 +331,35 @@ function getOperationalSummaries(requestedDate = '') {
       remarks: 'Live order activity',
     };
   });
+  const dailySalesGrossTotal = liveDailyRows.reduce((sum, row) => sum + Number(row.total || 0), 0);
+  const dailySalesTotal = Number(getCurrentPeriodRevenue(reportStart, reportEnd).revenue || 0);
+  const dailySalesAdjustmentsTotal = Number((dailySalesTotal - dailySalesGrossTotal).toFixed(2));
+  const dailySalesRows = [...liveDailyRows];
+  if (dailySalesAdjustmentsTotal !== 0) {
+    dailySalesRows.push({
+      id: `${reportDate}-order-adjustments`,
+      date: reportDate,
+      item: 'Order-level adjustments',
+      quantity: 0,
+      openingStock: 0,
+      closingStock: 0,
+      price: 0,
+      difference: 0,
+      total: dailySalesAdjustmentsTotal,
+      checkedBy: 'System',
+      remarks: 'Settled order totals less gross item-line sales',
+    });
+  }
   return {
     pettyCash: pettyRows || pettyCash.map((row, index) => ({ id: row.id, item: row.item, rate: Number(row.total || 0), quantity: 1, total: Number(row.total || 0), date: row.date, remarks: row.remarks || row.paymentMethod || 'Cash expense', checkedBy: row.created_by || 'System', rowNumber: index + 1 })),
-    dailySales: liveDailyRows,
+    dailySales: dailySalesRows,
     ingredientUsage: ingredientUsage.rows,
     ingredientUsageWarnings: ingredientUsage.warnings,
     dailyStock: stockSummary,
     pettyCashTotal: (pettyRows || pettyCash).reduce((sum, row) => sum + (Number(row.total) || (Number(row.rate) || 0) * (Number(row.quantity) || 0)), 0),
-    dailySalesTotal: liveDailyRows.reduce((sum, row) => sum + Number(row.total || 0), 0),
+    dailySalesTotal,
+    dailySalesGrossTotal,
+    dailySalesAdjustmentsTotal,
     reportDate,
     dailySalesSavedAt: savedDaily?.updated_at || null,
     dailySalesSavedBy: savedDaily?.checked_by_name || null,

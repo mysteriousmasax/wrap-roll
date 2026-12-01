@@ -217,6 +217,8 @@ export const api = {
   getStaffRoles: () => request('/staff/roles'),
   deleteStaff: (id) => request(`/staff/${id}`, { method: 'DELETE' }),
   getStaffTracking: () => request('/staff/tracking'),
+  getFullDaySchedule: () => request('/staff/full-day-schedule'),
+  updateFullDaySchedule: (schedule) => request('/staff/full-day-schedule', { method: 'PUT', body: JSON.stringify(schedule) }),
   getMyShiftWorkspace: () => request('/staff/me/workspace'),
   clockMyShift: (action, location = null) => request('/staff/me/clock', { method: 'PATCH', body: JSON.stringify({ action, ...(location || {}) }) }),
   updateMyStaffTask: (id, status) => request(`/staff/me/tasks/${id}`, { method: 'PATCH', body: JSON.stringify({ status }) }),
@@ -277,6 +279,7 @@ export const api = {
 
   getSales: () => request('/analytics/sales'),
   getAnalyticsRecentOrders: () => request('/analytics/recent-orders'),
+  getAnalyticsCustomerLocations: () => request('/analytics/customer-locations'),
   getAnalyticsSummary: (date) => request(`/analytics/summary${date ? `?date=${encodeURIComponent(date)}` : ''}`),
   exportAnalytics: async (range, format = 'csv', date = '') => {
     const token = getToken();

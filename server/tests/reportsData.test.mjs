@@ -19,6 +19,7 @@ test('compliance reports aggregate real paid orders and recorded audit activity'
     setupDb = database.default;
     await database.ensureDatabase();
     db = (await import('../db/database.js')).default;
+    db.prepare("INSERT INTO settings (key, value) VALUES ('timezone', 'Africa/Dar_es_Salaam') ON CONFLICT(key) DO UPDATE SET value = excluded.value").run();
     const userId = db.prepare('INSERT INTO users (name, role, pin) VALUES (?, ?, ?)')
       .run('Reports Test User', 'manager', 'reports-test-pin').lastInsertRowid;
     const inventoryId = db.prepare('INSERT INTO inventory (name, quantity, unit) VALUES (?, ?, ?)')
@@ -130,11 +131,26 @@ test('compliance reports aggregate real paid orders and recorded audit activity'
       { method: 'lipa_namba', amount: 166 },
     ]);
 
+    db.prepare('INSERT INTO order_items (order_id, name, qty, price) VALUES (?, ?, ?, ?)')
+      .run('paid-order-2', 'Second Test Item', 1, 216);
+    addOrder.run('discounted-order', 'R-1008', 'Discounted Customer', 100, 0, 80, 'paid', 'confirmed', '2026-03-09T14:00:00.000Z', '2026-03-09T14:00:00.000Z');
+    db.prepare('INSERT INTO order_items (order_id, name, qty, price) VALUES (?, ?, ?, ?)')
+      .run('discounted-order', 'Discounted Item', 1, 100);
+    addOrder.run('business-midnight-order', 'R-1009', 'Early Customer', 25, 0, 25, 'paid', 'confirmed', '2026-03-08T22:00:00.000Z', '2026-03-08T22:00:00.000Z');
+    db.prepare('INSERT INTO order_items (order_id, name, qty, price) VALUES (?, ?, ?, ?)')
+      .run('business-midnight-order', 'Early Item', 1, 25);
     const dashboardSummaryResponse = await fetch(`${base}/summary?date=2026-03-09`, { headers: authHeaders });
     assert.equal(dashboardSummaryResponse.status, 200, 'dashboard analytics summary works with a migrated legacy refund table');
     const dashboardSummary = await dashboardSummaryResponse.json();
     assert.ok(Number.isFinite(dashboardSummary.todayRevenue));
     assert.equal(dashboardSummary.channelMix['dine-in'], 1, 'table tickets count as dine-in orders in channel mix');
+    assert.equal(dashboardSummary.operational.dailySalesTotal, 429);
+    assert.equal(dashboardSummary.operational.dailySalesGrossTotal, 449);
+    assert.equal(dashboardSummary.operational.dailySalesAdjustmentsTotal, -20);
+    assert.equal(dashboardSummary.operational.dailySales.at(-1).item, 'Order-level adjustments');
+    assert.equal(dashboardSummary.operational.dailySales.at(-1).total, -20);
+    db.prepare('DELETE FROM order_items WHERE order_id IN (?, ?, ?)').run('paid-order-2', 'discounted-order', 'business-midnight-order');
+    db.prepare('DELETE FROM orders WHERE id IN (?, ?)').run('discounted-order', 'business-midnight-order');
 
     const salesResponse = await fetch(`${base}/sales`, { headers: authHeaders });
     assert.equal(salesResponse.status, 200);

@@ -22,6 +22,7 @@ const rolePhases = {
 const phasesByShift = {
   morning: ['morning-kitchen', 'foh-digital', 'lunch-rush', 'midday-handover'],
   evening: ['lunch-rush', 'midday-handover', 'evening-close'],
+  full_day: ['morning-kitchen', 'foh-digital', 'lunch-rush', 'midday-handover', 'evening-close'],
 };
 
 const inventoryName = (item) => String(item?.name || '').trim().toLowerCase();
@@ -36,8 +37,13 @@ const shiftStorageLocations = [
 const emptyStorageCounts = () => Object.fromEntries(shiftStorageLocations.map(({ column }) => [column, '']));
 const normalizeShift = (value, fallback = 'morning') => {
   const normalized = String(value || '').trim().toLowerCase();
-  return normalized.includes('evening') ? 'evening' : normalized.includes('morning') ? 'morning' : fallback;
+  return /(?:full|all|whole)[ -]*day/.test(normalized) || normalized === 'full_day'
+    ? 'full_day'
+    : normalized.includes('evening') ? 'evening' : normalized.includes('morning') ? 'morning' : fallback;
 };
+const sameCount = (value, previousValue) => value !== '' && value != null
+  && previousValue !== '' && previousValue != null
+  && Number(value) === Number(previousValue);
 
 function withInventoryLinks(handover, items, date, shift) {
   return {
@@ -51,9 +57,15 @@ function withInventoryLinks(handover, items, date, shift) {
         inventoryId: row.inventoryId || match?.id || '',
         unit: match?.unit || row.unit || 'units',
         expectedQuantity: row.expectedQuantity ?? match?.quantity ?? null,
+        liveQuantity: Number(match?.quantity ?? row.liveQuantity ?? 0),
+        appliedAdded: Number(ownCount?.appliedAdded || 0),
+        openingExpectedQuantity: ownCount?.openingExpectedQuantity ?? ownCount?.expectedQuantity ?? null,
+        closingExpectedQuantity: ownCount?.closingExpectedQuantity ?? ownCount?.expectedQuantity ?? null,
         opening: ownCount ? String(ownCount.opening ?? '') : '',
+        openingReason: ownCount?.openingReason || '',
         added: ownCount ? String(ownCount.added ?? '') : '',
         closing: ownCount ? String(ownCount.closing ?? '') : '',
+        closingReason: ownCount?.closingReason || '',
         storageCounts: ownCount?.storageCounts
           ? Object.fromEntries(shiftStorageLocations.map(({ column }) => [column, String(ownCount.storageCounts[column] ?? '')]))
           : emptyStorageCounts(),
@@ -130,14 +142,21 @@ export default function StaffShiftWorkspace() {
       api.getMyShiftWorkspace().then(setWorkspace).catch(() => {});
     }
     if (event === 'business:updated' && data?.type === 'shift_handover_saved' && data.date === date && data.shift === shift) {
-      api.getShiftHandover(date, shift).then((result) => setHandover(withInventoryLinks(result, inventoryItems, date, shift))).catch(() => {});
+      api.getShiftHandover(date, shift)
+        .then((result) => setHandover(withInventoryLinks(result, inventoryItems, date, shift)))
+        .catch((requestError) => setError(requestError.message || 'Unable to refresh the shift count.'));
     }
-    if (['order:created', 'order:updated', 'payment:confirmed', 'inventory:updated'].includes(event)) {
-      api.getShiftHandover(date, shift).then((result) => setHandover(withInventoryLinks(result, inventoryItems, date, shift))).catch(() => {});
+    if (['order:created', 'order:updated', 'payment:confirmed'].includes(event)) {
+      api.getShiftHandover(date, shift)
+        .then((result) => setHandover(withInventoryLinks(result, inventoryItems, date, shift)))
+        .catch((requestError) => setError(requestError.message || 'Unable to refresh the shift count.'));
     }
     if (event === 'inventory:updated') {
-      api.getInventory()
-        .then((items) => setInventoryItems(items || []))
+      Promise.all([api.getShiftHandover(date, shift), api.getInventory()])
+        .then(([result, items]) => {
+          setInventoryItems(items || []);
+          setHandover(withInventoryLinks(result, items || [], date, shift));
+        })
         .catch((requestError) => setError(requestError.message || 'Unable to refresh inventory after a stock update.'));
     }
   });
@@ -296,15 +315,13 @@ export default function StaffShiftWorkspace() {
     try {
       const inventoryCounts = (handover.inventoryCounts || []).map(({ clientKey, ...row }) => row);
       const saved = await api.saveShiftHandover({ ...handover, date, shift, inventoryCounts });
-      setHandover(withInventoryLinks(saved, inventoryItems, date, shift));
-      const pending = saved.inventoryCounts.filter((row) => row.confirmationStatus === 'pending-confirmation').length;
-      const mismatched = saved.inventoryCounts.filter((row) => row.confirmationStatus === 'mismatch').length;
-      const variances = saved.inventoryCounts.filter((row) => row.variance != null && Math.abs(Number(row.variance)) >= 1e-9).length;
+      const refreshedInventory = await api.getInventory();
+      setInventoryItems(refreshedInventory || []);
+      setHandover(withInventoryLinks(saved, refreshedInventory || [], date, shift));
+      const variances = saved.inventoryCounts.filter((row) => row.confirmationStatus === 'variance').length;
       setMessage([
-        `Payment reconciliation and stock count saved. Inventory was updated for ${saved.updatedInventoryItems || 0} item(s).`,
-        pending ? `${pending} item(s) are waiting for an independent second staff count; system stock is unchanged until both counts agree.` : '',
-        variances ? `${variances} item(s) differ from expected system stock. Staff and managers were notified; recount and investigate before confirming.` : '',
-        mismatched ? `${mismatched} item(s) have conflicting staff counts; system stock remains unchanged.` : '',
+        `Payment reconciliation and stock count saved. Prep entries updated inventory for ${saved.updatedInventoryItems || 0} item(s); opening and closing counts are recorded for review only.`,
+        variances ? `${variances} item(s) differ from live system stock; the saved count includes the required reason for review.` : '',
       ].filter(Boolean).join(' '));
     } catch (requestError) {
       setError(requestError.message || 'Unable to save shift reconciliation.');
@@ -332,8 +349,7 @@ export default function StaffShiftWorkspace() {
   };
   const shortfalls = reconciliationRows.filter(([key, row]) => key !== 'cashFloat' && row.actual !== '' && Number(row.actual) < Number(row.expected || 0));
   const inventoryCounts = handover?.inventoryCounts || [];
-  const inventoryDiscrepancies = inventoryCounts.filter((row) => row.confirmationStatus === 'mismatch'
-    || (row.variance != null && Math.abs(Number(row.variance)) >= 1e-9));
+  const inventoryDiscrepancies = inventoryCounts.filter((row) => row.confirmationStatus === 'variance');
   const availableInventoryItems = inventoryItems.filter((item) => !inventoryCounts.some((row) => (
     Number(row.inventoryId) === Number(item.id) || inventoryName(row) === inventoryName(item)
   )));
@@ -347,6 +363,9 @@ export default function StaffShiftWorkspace() {
     ? { start: workspace.active.scheduled_start_time, end: workspace.active.scheduled_end_time }
     : { start: workspace.shift?.start, end: workspace.shift?.end };
   const canClockToday = date === workspace.date;
+  const isFullDayStaff = /(?:full|all|whole)[ -]*day/i.test(String(workspace.staff?.shift || ''));
+  const availableShifts = isFullDayStaff || shift === 'full_day' ? ['morning', 'evening', 'full_day'] : ['morning', 'evening'];
+  const shiftTitle = shift === 'full_day' ? 'Full-day' : shift === 'evening' ? 'Evening' : 'Morning';
 
   return (
     <main className="min-w-0 space-y-4 p-3 sm:p-6">
@@ -359,7 +378,7 @@ export default function StaffShiftWorkspace() {
         <div className="flex items-center gap-2">
           <span className="text-xs font-semibold text-surface-on-variant">Shift</span>
           <div className="flex rounded-lg border border-outline-variant p-1" role="group" aria-label="Select shift">
-            {['morning', 'evening'].map((option) => <button key={option} type="button" disabled={Boolean(workspace.active)} onClick={() => setShift(option)} aria-pressed={shift === option} className={`rounded-md px-3 py-2 text-xs font-bold capitalize disabled:cursor-not-allowed disabled:opacity-60 ${shift === option ? 'bg-primary text-white' : 'text-surface-on-variant'}`}>{option}</button>)}
+            {availableShifts.map((option) => <button key={option} type="button" disabled={Boolean(workspace.active)} onClick={() => setShift(option)} aria-pressed={shift === option} className={`rounded-md px-3 py-2 text-xs font-bold capitalize disabled:cursor-not-allowed disabled:opacity-60 ${shift === option ? 'bg-primary text-white' : 'text-surface-on-variant'}`}>{option === 'full_day' ? 'Full day' : option}</button>)}
           </div>
         </div>
       </div>
@@ -367,7 +386,7 @@ export default function StaffShiftWorkspace() {
       <section className="grid gap-4 lg:grid-cols-[1.2fr_2fr]" aria-label="Shift attendance and timing analytics">
         <Card className="border-l-4 border-l-primary p-4 sm:p-5">
           <div className="flex items-start justify-between gap-3">
-            <div><p className="text-[10px] font-bold uppercase tracking-wider text-primary">{workspace.active ? `${workspace.active.notes || shift} shift in progress` : 'Shift status'}</p><h2 className="mt-1 font-display text-lg font-bold">{workspace.active ? 'You are clocked in' : `Ready for ${workspace.shift?.label || shift} shift`}</h2><p className="mt-1 text-xs text-surface-on-variant">{schedule.start || 'Schedule not set'}{schedule.end ? ` to ${schedule.end}` : ''}</p></div>
+            <div><p className="text-[10px] font-bold uppercase tracking-wider text-primary">{workspace.active ? `${shiftTitle} shift in progress` : 'Shift status'}</p><h2 className="mt-1 font-display text-lg font-bold">{workspace.active ? 'You are clocked in' : `Ready for ${shiftTitle} shift`}</h2><p className="mt-1 text-xs text-surface-on-variant">{schedule.start || 'Schedule not set'}{schedule.end ? ` to ${schedule.end}` : ''}</p></div>
             <Clock3 size={22} className={workspace.active ? 'text-success' : 'text-surface-on-variant'} />
           </div>
           {workspace.active?.late_minutes > 0 && <p className="mt-3 flex items-center gap-2 rounded-md bg-amber-50 p-2 text-xs font-semibold text-amber-900"><AlertTriangle size={14} />{workspace.active.late_minutes} minutes late at clock-in</p>}
@@ -404,7 +423,7 @@ export default function StaffShiftWorkspace() {
 
       <form onSubmit={saveHandover} className="space-y-4">
         <Card className="min-w-0 p-4 sm:p-5">
-          <div className="mb-3 flex flex-wrap items-start justify-between gap-3"><div><p className="text-[10px] font-bold uppercase tracking-wider text-primary">Till close · TZS</p><h2 className="mt-1 font-display font-bold">Payment reconciliation</h2><p className="mt-1 text-xs text-surface-on-variant">Expected tender totals load from settled POS payments assigned to this shift's selling staff, including split table-tab payments. Enter the actual cash, mobile-money, NFC, card, bank-transfer, and other amounts counted or confirmed; cash float is separate.</p></div><CircleDollarSign size={20} className="text-primary" /></div>
+          <div className="mb-3 flex flex-wrap items-start justify-between gap-3"><div><p className="text-[10px] font-bold uppercase tracking-wider text-primary">Till close · TZS</p><h2 className="mt-1 font-display font-bold">Payment reconciliation</h2><p className="mt-1 text-xs text-surface-on-variant">Expected tender totals load separately by channel from settled POS payments assigned to this shift's selling staff, including split table-tab payments. Full Day staff appear only in the separate Full-day handover. Enter the actual cash, mobile-money, NFC, card, bank-transfer, and other amounts counted or confirmed; cash float is separate.</p></div><CircleDollarSign size={20} className="text-primary" /></div>
           {shortfalls.length > 0 && <div role="alert" className="mb-3 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900"><ShieldAlert size={15} className="mt-0.5 shrink-0" /><span>{shortfalls.map(([key]) => paymentChannelLabels[key] || key.replace(/([A-Z])/g, ' $1')).join(', ')} is below the expected POS total. Recount the till and add a handover note.</span></div>}
           <div className="mb-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">{paymentSummaries.map(({ key, label, expected, actual }) => {
             const variance = actual === null ? null : actual - expected;
@@ -423,7 +442,7 @@ export default function StaffShiftWorkspace() {
         </Card>
 
         <Card className="min-w-0 p-4 sm:p-5">
-          <div className="mb-3 flex items-center justify-between gap-3"><div><p className="text-[10px] font-bold uppercase tracking-wider text-primary">Inventory close</p><h2 className="mt-1 font-display font-bold">Stock count</h2><p className="mt-1 text-xs text-surface-on-variant">Compare the physical count with system stock. A second staff member must independently confirm it before any count changes inventory.</p></div><PackageCheck size={20} className="text-primary" /></div>
+          <div className="mb-3 flex items-center justify-between gap-3"><div><p className="text-[10px] font-bold uppercase tracking-wider text-primary">Inventory close</p><h2 className="mt-1 font-display font-bold">Stock count</h2><p className="mt-1 text-xs text-surface-on-variant">Opening and closing counts document what you physically see; only prep added changes system stock. Explain any difference from live inventory.</p></div><PackageCheck size={20} className="text-primary" /></div>
           <div className="mb-3 flex flex-col gap-2 sm:flex-row">
             <label className="sr-only" htmlFor="shift-inventory-item">Add inventory item</label>
             <select id="shift-inventory-item" value={selectedInventoryId} onChange={(event) => setSelectedInventoryId(event.target.value)} className="input-field min-w-0 flex-1">
@@ -436,11 +455,80 @@ export default function StaffShiftWorkspace() {
             </div>
           </div>
           {inventoryDiscrepancies.length > 0 && <div role="alert" className="mb-3 rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-950">
-            <div className="flex items-center gap-2"><AlertTriangle size={15} />Stock discrepancy detected. Check recent sales, deliveries, wastage, and physical stock. System quantity stays unchanged until two staff counts agree.</div>
-            {inventoryDiscrepancies.map((row) => <p key={row.inventoryId || row.item} className="mt-1">{row.item}: expected {row.expectedQuantity ?? '—'} {row.unit}; {row.staffCounts.filter((count) => count.closing !== '' && count.closing != null).map((count) => `${count.staffName}: ${count.closing} ${row.unit}`).join(' · ')}{row.variance != null ? ` · variance ${Number(row.variance) > 0 ? '+' : ''}${row.variance} ${row.unit}` : ''}{row.confirmationStatus === 'mismatch' ? ' · counts disagree' : row.confirmationStatus === 'confirmed-variance' ? ' · verified and reconciled' : ' · awaiting independent verification'}</p>)}
+            <div className="flex items-center gap-2"><AlertTriangle size={15} />Stock variance recorded. The system count is not overwritten by opening or closing counts; investigate the staff explanation and inventory activity.</div>
+            {inventoryDiscrepancies.map((row) => <p key={row.inventoryId || row.item} className="mt-1">{row.item}: live {row.liveQuantity ?? row.expectedQuantity ?? '—'} {row.unit}; {row.staffCounts.filter((count) => count.opening !== '' && count.opening != null || count.closing !== '' && count.closing != null).map((count) => `${count.staffName}: opening ${count.opening === '' ? '—' : count.opening} / close ${count.closing === '' ? '—' : count.closing} ${row.unit}; ${[count.openingReason, count.closingReason].filter(Boolean).join(' · ') || 'reason recorded'}`).join(' · ')}</p>)}
           </div>}
-          <div className="overflow-x-auto"><table className="w-full min-w-[1400px] text-left text-xs"><thead><tr className="border-b border-outline-variant text-surface-on-variant"><th className="py-2">Item</th><th className="py-2">Unit</th><th className="py-2">System expected</th><th className="py-2">Opening</th><th className="py-2">Added prep</th><th className="py-2">Physical closing</th><th className="min-w-[520px] py-2">Closing by storage location</th><th className="py-2">Status</th><th className="py-2">Staff verification</th></tr></thead><tbody>{inventoryCounts.map((row, index) => <tr key={row.clientKey || index} className="border-b border-outline-variant/50"><td className="py-2 font-semibold">{row.item || 'Stock item'}</td><td className="py-2">{row.unit || 'units'}</td><td className={`py-2 font-semibold ${row.variance != null && Math.abs(Number(row.variance)) >= 1e-9 ? 'text-error' : 'text-surface-on-variant'}`}>{row.expectedQuantity ?? '—'} {row.unit}</td>{['opening', 'added', 'closing'].map((field) => <td key={field} className="py-2"><input aria-label={`${field} ${row.item || 'stock item'}`} type="number" min="0" step="any" value={row[field] ?? ''} onChange={(event) => updateInventoryCount(index, field, event.target.value)} className="input-field w-24" /></td>)}<td className="py-2"><div className="grid grid-cols-3 gap-2">{shiftStorageLocations.map(({ column, label }) => <label key={column} className="min-w-0 text-[10px] text-surface-on-variant">{label}<input aria-label={`${label} count for ${row.item || 'stock item'}`} type="number" min="0" step="any" value={row.storageCounts?.[column] ?? ''} onChange={(event) => updateInventoryStorageCount(index, column, event.target.value)} className="input-field mt-1 w-full px-2 py-1 text-xs" /></label>)}</div><p className="mt-1 text-[10px] text-surface-on-variant">Enter all six locations, including zeroes. The closing total is calculated from these counts.</p></td><td className="py-2"><select aria-label={`Status for ${row.item || 'stock item'}`} value={row.status || 'ok'} onChange={(event) => updateInventoryCount(index, 'status', event.target.value)} className="input-field"><option value="ok">OK</option><option value="restock">Needs restock</option><option value="prep">Needs prep</option></select></td><td className="py-2"><span className={`font-semibold ${row.confirmationStatus === 'mismatch' ? 'text-error' : ['confirmed', 'confirmed-variance'].includes(row.confirmationStatus) ? 'text-success' : 'text-surface-on-variant'}`}>{row.confirmationStatus === 'confirmed' ? 'Verified · matches expected' : row.confirmationStatus === 'confirmed-variance' ? 'Verified · variance reconciled' : row.confirmationStatus === 'mismatch' ? 'Staff counts disagree · stock unchanged' : row.confirmationStatus === 'pending-confirmation' ? 'Awaiting second count · stock unchanged' : 'Not counted'}</span>{row.staffCounts?.length > 0 && <span className="mt-1 block text-[10px] text-surface-on-variant">{row.staffCounts.map((count) => `${count.staffName}: ${count.closing === '' || count.closing == null ? 'no closing count' : `${count.closing} ${row.unit}`}`).join(' · ')}</span>}</td></tr>)}</tbody></table>{inventoryCounts.length === 0 && <p className="py-4 text-center text-sm text-surface-on-variant">No items selected. Add items from live inventory to count this shift.</p>}</div>
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3"><p className="flex items-center gap-2 text-[11px] text-surface-on-variant"><ShieldAlert size={14} />Staff and managers are alerted when a count differs. Stock updates only after two matching counts.</p><Button type="submit" disabled={saving || !handover}><Save size={14} />{saving ? 'Saving...' : 'Save shift close'}</Button></div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[1600px] text-left text-xs">
+              <thead><tr className="border-b border-outline-variant text-surface-on-variant">
+                <th className="py-2">Item</th><th className="py-2">Unit</th><th className="py-2">Live system stock</th>
+                <th className="py-2">Opening count</th><th className="py-2">Added prep</th><th className="py-2">Closing count</th>
+                <th className="min-w-[520px] py-2">Closing by storage location</th><th className="py-2">Status</th><th className="py-2">Staff count record</th>
+              </tr></thead>
+              <tbody>{inventoryCounts.map((row, index) => {
+                const liveQuantity = Number(row.liveQuantity ?? row.expectedQuantity ?? 0);
+                const prepDelta = Number(row.added || 0) - Number(row.appliedAdded || 0);
+                const openingExpected = sameCount(row.opening, row.currentStaffCount?.opening)
+                  ? row.openingExpectedQuantity ?? row.expectedQuantity ?? liveQuantity
+                  : liveQuantity;
+                const closingExpected = sameCount(row.closing, row.currentStaffCount?.closing)
+                  && sameCount(row.added, row.currentStaffCount?.added)
+                  ? row.closingExpectedQuantity ?? row.expectedQuantity ?? liveQuantity + prepDelta
+                  : liveQuantity + prepDelta;
+                const hasOpeningVariance = row.opening !== '' && Math.abs(Number(row.opening) - Number(openingExpected)) >= 1e-9;
+                const hasClosingVariance = row.closing !== '' && Math.abs(Number(row.closing) - Number(closingExpected)) >= 1e-9;
+                return (
+                  <tr key={row.clientKey || index} className="border-b border-outline-variant/50">
+                    <td className="py-2 font-semibold">{row.item || 'Stock item'}</td>
+                    <td className="py-2">{row.unit || 'units'}</td>
+                    <td className="py-2 font-semibold">{liveQuantity} {row.unit}</td>
+                    <td className="py-2">
+                      <input aria-label={`Opening count ${row.item || 'stock item'}`} type="number" min="0" step="any" value={row.opening ?? ''} onChange={(event) => updateInventoryCount(index, 'opening', event.target.value)} className="input-field w-24" />
+                      <p className="mt-1 text-[10px] text-surface-on-variant">System at opening: {openingExpected} {row.unit}</p>
+                      {hasOpeningVariance && <p className="mt-1 text-[10px] font-semibold text-error">Different from system stock. Explain why.</p>}
+                      <input aria-label={`Reason for opening variance ${row.item || 'stock item'}`} required={hasOpeningVariance} maxLength={500} value={row.openingReason || ''} onChange={(event) => updateInventoryCount(index, 'openingReason', event.target.value)} placeholder={hasOpeningVariance ? 'Required: explain difference' : 'Reason if different'} className="input-field mt-1 w-44" />
+                    </td>
+                    <td className="py-2">
+                      <input aria-label={`Added prep ${row.item || 'stock item'}`} type="number" min="0" step="any" value={row.added ?? ''} onChange={(event) => updateInventoryCount(index, 'added', event.target.value)} className="input-field w-24" />
+                      <p className="mt-1 text-[10px] text-surface-on-variant">System change: {prepDelta > 0 ? '+' : ''}{prepDelta} {row.unit}</p>
+                    </td>
+                    <td className="py-2">
+                      <input aria-label={`Closing count ${row.item || 'stock item'}`} type="number" min="0" step="any" value={row.closing ?? ''} onChange={(event) => updateInventoryCount(index, 'closing', event.target.value)} className="input-field w-24" />
+                      <p className="mt-1 text-[10px] text-surface-on-variant">System after prep: {closingExpected} {row.unit}</p>
+                      {hasClosingVariance && <p className="mt-1 text-[10px] font-semibold text-error">Different from system stock. Explain why.</p>}
+                      <input aria-label={`Reason for closing variance ${row.item || 'stock item'}`} required={hasClosingVariance} maxLength={500} value={row.closingReason || ''} onChange={(event) => updateInventoryCount(index, 'closingReason', event.target.value)} placeholder={hasClosingVariance ? 'Required: explain difference' : 'Reason if different'} className="input-field mt-1 w-44" />
+                    </td>
+                    <td className="py-2">
+                      <div className="grid grid-cols-3 gap-2">{shiftStorageLocations.map(({ column, label }) => <label key={column} className="min-w-0 text-[10px] text-surface-on-variant">{label}<input aria-label={`${label} count for ${row.item || 'stock item'}`} type="number" min="0" step="any" value={row.storageCounts?.[column] ?? ''} onChange={(event) => updateInventoryStorageCount(index, column, event.target.value)} className="input-field mt-1 w-full px-2 py-1 text-xs" /></label>)}</div>
+                      <p className="mt-1 text-[10px] text-surface-on-variant">Location counts are recorded for review; they do not overwrite live stock.</p>
+                    </td>
+                    <td className="py-2">
+                      <select aria-label={`Status for ${row.item || 'stock item'}`} value={row.status || 'ok'} onChange={(event) => updateInventoryCount(index, 'status', event.target.value)} className="input-field">
+                        <option value="ok">OK</option><option value="restock">Needs restock</option><option value="prep">Needs prep</option>
+                      </select>
+                      <p className={`mt-1 font-semibold ${row.confirmationStatus === 'variance' ? 'text-error' : 'text-success'}`}>
+                        {row.confirmationStatus === 'variance' ? 'Variance · reason recorded' : row.confirmationStatus === 'matches' ? 'Matches system' : 'Not counted'}
+                      </p>
+                    </td>
+                    <td className="py-2">
+                      {row.staffCounts?.length > 0
+                        ? row.staffCounts.map((count) => <p key={count.userId} className="mb-1">
+                          <strong>{count.staffName}:</strong> open {count.opening === '' ? '—' : count.opening}
+                          {count.openingExpectedQuantity != null ? ` / system ${count.openingExpectedQuantity}` : ''}
+                          {' · '}prep +{count.added || 0}
+                          {' · '}close {count.closing === '' ? '—' : count.closing}
+                          {count.closingExpectedQuantity != null ? ` / system ${count.closingExpectedQuantity}` : ''}
+                          {[count.openingReason, count.closingReason].filter(Boolean).map((reason) => ` · ${reason}`).join('')}
+                        </p>)
+                        : <span className="text-surface-on-variant">No count submitted.</span>}
+                    </td>
+                  </tr>
+                );
+              })}</tbody>
+            </table>
+            {inventoryCounts.length === 0 && <p className="py-4 text-center text-sm text-surface-on-variant">No items selected. Add items from live inventory to count this shift.</p>}
+          </div>
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3"><p className="flex items-center gap-2 text-[11px] text-surface-on-variant"><ShieldAlert size={14} />A variance requires an explanation. Only prep additions change inventory; counts and storage observations never do.</p><Button type="submit" disabled={saving || !handover}><Save size={14} />{saving ? 'Saving...' : 'Save shift close'}</Button></div>
         </Card>
       </form>
 
@@ -448,7 +536,7 @@ export default function StaffShiftWorkspace() {
         <form onSubmit={saveNewStockItem} className="space-y-4">
           <Input label="Item name" value={newStockItem.name} onChange={(event) => setNewStockItem((current) => ({ ...current, name: event.target.value }))} autoFocus required />
           <Input label="Unit" value={newStockItem.unit} onChange={(event) => setNewStockItem((current) => ({ ...current, unit: event.target.value }))} placeholder="e.g. units, kg, loaves" required />
-          <p className="text-xs text-surface-on-variant">The item starts at zero live stock. Add it to this shift’s count and reconcile it with a second count before stock changes.</p>
+          <p className="text-xs text-surface-on-variant">The item starts at zero live stock. Add it to this shift’s count to record what staff physically see; only added prep changes system stock.</p>
           {stockItemError && <p className="text-sm text-error" role="alert">{stockItemError}</p>}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={() => setShowStockItemModal(false)}>Cancel</Button>

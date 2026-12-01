@@ -29,8 +29,8 @@ const isTraReceiptUrl = (value) => {
   }
 };
 
-export default function ReceiptIntake({ inventory = [], onClose, onComplete }) {
-  const [mode, setMode] = useState('barcode');
+export default function ReceiptIntake({ inventory = [], onClose, onComplete, initialMode = 'barcode' }) {
+  const [mode, setMode] = useState(initialMode);
   const [destination, setDestination] = useState('inventory');
   const [expenseDate, setExpenseDate] = useState(localDate());
   const [supplier, setSupplier] = useState('');
@@ -274,7 +274,7 @@ export default function ReceiptIntake({ inventory = [], onClose, onComplete }) {
         <p className="text-sm text-surface-on-variant">Scan a receipt or product barcode, review the extracted details, then choose where to post it. Nothing is posted automatically.</p>
         <div className="grid grid-cols-2 gap-2" role="group" aria-label="Scan type">
           <button type="button" onClick={() => setMode('receipt')} aria-pressed={mode === 'receipt'} className={`flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm font-bold ${mode === 'receipt' ? 'border-primary bg-primary/5 text-primary' : 'border-outline-variant'}`}><FileText size={16} /> Receipt photo</button>
-          <button type="button" onClick={() => { setMode('barcode'); setDestination('inventory'); }} aria-pressed={mode === 'barcode'} className={`flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm font-bold ${mode === 'barcode' ? 'border-primary bg-primary/5 text-primary' : 'border-outline-variant'}`}><Barcode size={16} /> Barcode / SKU</button>
+          <button type="button" onClick={() => setMode('barcode')} aria-pressed={mode === 'barcode'} className={`flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm font-bold ${mode === 'barcode' ? 'border-primary bg-primary/5 text-primary' : 'border-outline-variant'}`}><Barcode size={16} /> Barcode / SKU</button>
         </div>
 
         {mode === 'receipt' ? <div className="rounded-xl border border-outline-variant bg-surface-container-low p-3">
@@ -290,12 +290,13 @@ export default function ReceiptIntake({ inventory = [], onClose, onComplete }) {
         </div>}
         {mode === 'receipt' && notice && <p role="status" className="text-xs text-surface-on-variant">{notice}</p>}
 
-        {mode === 'receipt' && <div className="space-y-3">
+        <div className="space-y-3">
+          <p className="text-xs font-semibold">Post as</p>
           <div className="grid grid-cols-3 gap-2" role="group" aria-label="Receipt destination">
             {[['expense', 'Expense'], ['inventory', 'Inventory'], ['both', 'Both']].map(([value, label]) => <button key={value} type="button" aria-pressed={destination === value} onClick={() => setDestination(value)} className={`rounded-lg border px-3 py-2 text-sm font-bold ${destination === value ? 'border-primary bg-primary/5 text-primary' : 'border-outline-variant'}`}>{label}</button>)}
           </div>
           <label className="block text-xs font-semibold">Receipt date<input type="date" value={expenseDate} onChange={(event) => setExpenseDate(event.target.value)} className="input-field mt-1 w-full" /></label>
-        </div>}
+        </div>
 
         <form onSubmit={submit} className="min-w-0 space-y-3">
           <div className="grid gap-3 sm:grid-cols-2">

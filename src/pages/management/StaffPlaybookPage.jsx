@@ -1,5 +1,5 @@
 ﻿import { useEffect, useMemo, useState } from 'react';
-import { Activity, CheckCircle2, Copy, PackageCheck, Printer, ShieldAlert, Utensils } from 'lucide-react';
+import { Activity, CheckCircle2, ClipboardCheck, Copy, PackageCheck, Printer, Save, ShieldAlert, Utensils } from 'lucide-react';
 import PageHeader from '../../components/layout/PageHeader';
 import Button from '../../components/ui/Button';
 import Card from '../../components/ui/Card';
@@ -23,10 +23,16 @@ function summarizeStockRows(rows = []) {
     item: String(row?.item || 'New stock item').trim() || 'New stock item',
     unit: String(row?.unit || 'units').trim() || 'units',
     opening: Number(row?.opening || 0),
+    openingExpectedQuantity: row?.openingExpectedQuantity ?? null,
+    openingReason: String(row?.openingReason || ''),
     added: Number(row?.added || 0),
     closing: Number(row?.closing || 0),
+    closingExpectedQuantity: row?.closingExpectedQuantity ?? null,
+    closingReason: String(row?.closingReason || ''),
+    liveQuantity: Number(row?.liveQuantity || 0),
     status: ['ok', 'restock', 'prep', 'low'].includes(String(row?.status || 'ok')) ? String(row.status || 'ok') : 'ok',
     storageCounts: row?.currentStaffCount?.storageCounts || row?.storageCounts || null,
+    staffCounts: Array.isArray(row?.staffCounts) ? row.staffCounts : [],
   }));
 
   const totals = normalized.reduce((acc, row) => {
@@ -65,9 +71,16 @@ function withCurrentStaffCounts(handover, inventoryItems, date, shift) {
         ...row,
         inventoryId: row.inventoryId || match?.id || '',
         unit: match?.unit || row.unit,
+        liveQuantity: Number(match?.quantity ?? row.liveQuantity ?? 0),
+        expectedQuantity: row.expectedQuantity ?? match?.quantity ?? null,
+        openingExpectedQuantity: ownCount?.openingExpectedQuantity ?? ownCount?.expectedQuantity ?? null,
+        closingExpectedQuantity: ownCount?.closingExpectedQuantity ?? ownCount?.expectedQuantity ?? null,
+        appliedAdded: Number(ownCount?.appliedAdded || 0),
         opening: ownCount ? String(ownCount.opening ?? '') : '',
+        openingReason: ownCount?.openingReason || '',
         added: ownCount ? String(ownCount.added ?? '') : '',
         closing: ownCount ? String(ownCount.closing ?? '') : '',
+        closingReason: ownCount?.closingReason || '',
         storageCounts: ownCount?.storageCounts || {},
         status: ownCount?.status || row.status || 'ok',
         clientKey: `${date}-${shift}-${index}`,
@@ -78,6 +91,7 @@ function withCurrentStaffCounts(handover, inventoryItems, date, shift) {
 
 const allTabs = [
   { id: 'workspace', label: 'My Shift', Icon: Activity },
+  { id: 'handover', label: 'Shift handover', Icon: ClipboardCheck },
   { id: 'recovery', label: 'Guest recovery', Icon: ShieldAlert },
   { id: 'menu', label: 'Menu guide', Icon: Utensils },
 ];
@@ -101,6 +115,7 @@ const roleChecklistPhases = {
 const shiftChecklistPhases = {
   morning: ['morning-kitchen', 'foh-digital', 'lunch-rush', 'midday-handover'],
   evening: ['lunch-rush', 'midday-handover', 'evening-close'],
+  full_day: ['morning-kitchen', 'foh-digital', 'lunch-rush', 'midday-handover', 'evening-close'],
 };
 
 const financialModel = [
@@ -214,10 +229,16 @@ export default function StaffPlaybookPage() {
       item: row?.item || 'New stock item',
       unit: row?.unit || 'units',
       opening: Number(row?.opening || 0),
+      openingExpectedQuantity: row?.openingExpectedQuantity ?? null,
+      openingReason: row?.openingReason || row?.currentStaffCount?.openingReason || '',
       added: Number(row?.added || 0),
       closing: Number(row?.closing || 0),
+      closingExpectedQuantity: row?.closingExpectedQuantity ?? null,
+      closingReason: row?.closingReason || row?.currentStaffCount?.closingReason || '',
+      liveQuantity: row?.liveQuantity ?? row?.expectedQuantity ?? 0,
       status: row?.status || 'ok',
       storageCounts: row?.currentStaffCount?.storageCounts || row?.storageCounts || null,
+      staffCounts: row?.staffCounts || [],
     }));
 
     const payload = summarizeStockRows(rows);
@@ -275,9 +296,16 @@ export default function StaffPlaybookPage() {
           ...row,
           inventoryId: row.inventoryId || match?.id || '',
           unit: match?.unit || row.unit,
+          liveQuantity: Number(match?.quantity ?? row.liveQuantity ?? 0),
+          expectedQuantity: row.expectedQuantity ?? match?.quantity ?? null,
+          openingExpectedQuantity: row.currentStaffCount?.openingExpectedQuantity ?? row.currentStaffCount?.expectedQuantity ?? null,
+          closingExpectedQuantity: row.currentStaffCount?.closingExpectedQuantity ?? row.currentStaffCount?.expectedQuantity ?? null,
+          appliedAdded: Number(row.currentStaffCount?.appliedAdded || 0),
           opening: row.currentStaffCount ? String(row.currentStaffCount.opening ?? '') : '',
+          openingReason: row.currentStaffCount?.openingReason || '',
           added: row.currentStaffCount ? String(row.currentStaffCount.added ?? '') : '',
           closing: row.currentStaffCount ? String(row.currentStaffCount.closing ?? '') : '',
+          closingReason: row.currentStaffCount?.closingReason || '',
           storageCounts: row.currentStaffCount?.storageCounts || {},
           status: row.currentStaffCount?.status || row.status || 'ok',
         };
@@ -340,7 +368,12 @@ export default function StaffPlaybookPage() {
         item: value,
         inventoryId: match?.id || '',
         unit: match?.unit || row.unit,
-        opening: match ? String(match.quantity ?? '') : row.opening,
+        liveQuantity: Number(match?.quantity ?? 0),
+        opening: '',
+        openingReason: '',
+        added: '',
+        closing: '',
+        closingReason: '',
       };
     }),
   }));
@@ -360,15 +393,13 @@ export default function StaffPlaybookPage() {
       }));
       setInventoryItems(await api.getInventory());
       await saveDailyStockReport({ approve: false, inventoryCounts: result.inventoryCounts || [] });
-      const pending = result.inventoryCounts.filter((row) => row.confirmationStatus === 'pending-confirmation').length;
-      const mismatched = result.inventoryCounts.filter((row) => row.confirmationStatus === 'mismatch').length;
+      const variances = result.inventoryCounts.filter((row) => row.confirmationStatus === 'variance').length;
       const reconciliationRows = Object.values(result.reconciliation || {});
       const pendingReconciliations = reconciliationRows.filter((row) => row.countStatus === 'pending-discrepancy').length;
       const waitingReconciliations = reconciliationRows.filter((row) => row.countStatus === 'awaiting-second-staff').length;
       setMessage([
-        `Shift handover saved. Inventory was updated for ${result.updatedInventoryItems || 0} item(s).`,
-        pending ? `${pending} item(s) are waiting for a second staff member to verify the count; the first count is already reflected in inventory.` : '',
-        mismatched ? `${mismatched} item(s) have mismatched counts; inventory remains at the first staff count until they agree.` : '',
+        `Shift handover saved. Prep entries updated inventory for ${result.updatedInventoryItems || 0} item(s); opening and closing counts are for review only.`,
+        variances ? `${variances} item(s) differ from live stock; the saved counts include explanations for review.` : '',
         waitingReconciliations ? `${waitingReconciliations} payment channel(s) are waiting for an independent second count.` : '',
         pendingReconciliations ? `${pendingReconciliations} payment channel(s) have a logged discrepancy; the next shift may start.` : '',
       ].filter(Boolean).join(' '));
@@ -399,7 +430,7 @@ export default function StaffPlaybookPage() {
 
   const allowedPhaseIds = roleChecklistPhases[role] || roleChecklistPhases.manager;
   const visiblePhases = (checklist?.phases || []).filter((phase) => (
-    allowedPhaseIds.includes(phase.id) && shiftChecklistPhases[shift].includes(phase.id)
+    allowedPhaseIds.includes(phase.id) && (shiftChecklistPhases[shift] || shiftChecklistPhases.morning).includes(phase.id)
   ));
   const completedCount = visiblePhases.flatMap((phase) => phase.tasks).filter((task) => task.completed).length;
   const taskCount = visiblePhases.reduce((count, phase) => count + phase.tasks.length, 0);
@@ -573,6 +604,7 @@ export default function StaffPlaybookPage() {
             <div className="flex rounded-lg border border-outline-variant p-1" role="group" aria-label="Shift">
               <button type="button" onClick={() => setShift('morning')} aria-pressed={shift === 'morning'} className={`rounded-md px-3 py-2 text-xs font-bold ${shift === 'morning' ? 'bg-primary text-white' : 'text-surface-on-variant'}`}>Morning</button>
               <button type="button" onClick={() => setShift('evening')} aria-pressed={shift === 'evening'} className={`rounded-md px-3 py-2 text-xs font-bold ${shift === 'evening' ? 'bg-primary text-white' : 'text-surface-on-variant'}`}>Evening</button>
+              <button type="button" onClick={() => setShift('full_day')} aria-pressed={shift === 'full_day'} className={`rounded-md px-3 py-2 text-xs font-bold ${shift === 'full_day' ? 'bg-primary text-white' : 'text-surface-on-variant'}`}>Full day</button>
             </div>
             <Button type="button" variant="secondary" className="print:hidden" onClick={() => window.print()}><Printer size={14} /> Print sheet</Button>
           </div>
@@ -590,7 +622,7 @@ export default function StaffPlaybookPage() {
 
               <Card className="min-w-0 p-4 sm:p-5">
                 <h2 className="mb-3 font-display font-bold">Payment reconciliation · TZS</h2>
-                <p className="mb-3 text-xs text-surface-on-variant">Expected tender totals load automatically from settled POS payments assigned to this shift's selling staff, including split table-tab payments. Enter the actual cash, Lipa Namba, NFC, card, bank-transfer, and other amounts counted or confirmed. Two staff members count independently; each count stays hidden until both are submitted, and mismatches are logged without blocking the next shift.</p>
+                <p className="mb-3 text-xs text-surface-on-variant">Expected tender totals load separately by channel from settled POS payments assigned to this shift's selling staff, including split table-tab payments. Staff assigned a Full Day shift reconcile in the separate Full-day handover. Enter actual cash, Lipa Namba, NFC, card, bank-transfer, and other amounts counted or confirmed. Two staff members count independently; each count stays hidden until both are submitted, and mismatches are logged without blocking the next shift.</p>
                 {Object.entries(handover.reconciliation || {}).some(([key, row]) => key !== 'cashFloat' && row.actual !== '' && Number(row.actual) < Number(row.expected || 0)) && (
                   <div role="alert" className="mb-3 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
                     <ShieldAlert size={15} className="mt-0.5 shrink-0" />
@@ -652,50 +684,72 @@ export default function StaffPlaybookPage() {
 
               <Card className="min-w-0 p-4 sm:p-5">
                 <div className="mb-3 flex items-center justify-between gap-3">
-                  <div><h2 className="font-display font-bold">Stock count</h2><p className="text-xs text-surface-on-variant">Enter a closing count. The first staff count updates live inventory immediately; a second staff member verifies it.</p></div>
+                  <div><h2 className="font-display font-bold">Stock count</h2><p className="text-xs text-surface-on-variant">Opening and closing counts show what staff physically see. Explain differences from system stock; only added prep changes inventory.</p></div>
                 </div>
                 <div className="overflow-x-auto">
-                  <table className="w-full min-w-[760px] text-left text-xs">
+                  <table className="w-full min-w-[1050px] text-left text-xs">
                     <thead>
                       <tr className="border-b border-outline-variant text-surface-on-variant">
                         <th className="py-2">Item</th>
                         <th className="py-2">Unit</th>
-                        <th className="py-2">Opening</th>
+                        <th className="py-2">Live system stock</th>
+                        <th className="py-2">Opening count</th>
                         <th className="py-2">Added prep</th>
-                        <th className="py-2">Closing</th>
+                        <th className="py-2">Closing count</th>
                         <th className="py-2">Status / requisition</th>
-                        <th className="py-2">Inventory update</th>
+                        <th className="py-2">Staff count record</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {(handover.inventoryCounts || []).map((row, index) => (
-                        <tr key={row.clientKey || index} className="border-b border-outline-variant/50">
-                          <td className="py-2 font-semibold">{row.item || 'Stock item'}</td>
-                          <td className="py-2">{row.unit || 'units'}</td>
-                          {['opening', 'added', 'closing'].map((field) => (
-                            <td key={field} className="py-2"><input type="number" min="0" value={row[field] ?? ''} onChange={(event) => updateInventoryCount(index, field, event.target.value)} className="input-field w-24" /></td>
-                          ))}
-                          <td className="py-2">
-                            <select value={row.status || 'ok'} onChange={(event) => updateInventoryCount(index, 'status', event.target.value)} className="input-field">
-                              <option value="ok">OK</option>
-                              <option value="restock">Needs restock</option>
-                              <option value="prep">Needs prep</option>
-                            </select>
-                          </td>
-                          <td className="py-2">
-                            <span className={`font-semibold ${row.confirmationStatus === 'confirmed' ? 'text-success' : row.confirmationStatus === 'mismatch' ? 'text-error' : 'text-surface-on-variant'}`}>
-                              {row.confirmationStatus === 'confirmed'
-                                ? 'Confirmed · inventory updated'
-                                : row.confirmationStatus === 'mismatch'
-                                  ? 'Mismatch · first count remains in inventory'
-                                  : row.confirmationStatus === 'pending-confirmation'
-                                      ? 'Waiting for second count · inventory updated'
-                                    : 'Not counted'}
-                            </span>
-                            {row.staffCounts?.length > 0 && <span className="mt-1 block text-[10px] text-surface-on-variant">{row.staffCounts.map((count) => `${count.staffName}: ${count.closing === '' || count.closing == null ? 'no closing count' : `${count.closing} ${row.unit}`}`).join(' · ')}</span>}
-                          </td>
-                        </tr>
-                      ))}
+                      {(handover.inventoryCounts || []).map((row, index) => {
+                        const liveQuantity = Number(row.liveQuantity ?? row.expectedQuantity ?? 0);
+                        const prepDelta = Number(row.added || 0) - Number(row.currentStaffCount?.appliedAdded || 0);
+                        const openingExpected = row.openingExpectedQuantity ?? liveQuantity;
+                        const closingExpected = row.closingExpectedQuantity ?? liveQuantity + prepDelta;
+                        const hasOpeningVariance = row.opening !== '' && Math.abs(Number(row.opening) - Number(openingExpected)) >= 1e-9;
+                        const hasClosingVariance = row.closing !== '' && Math.abs(Number(row.closing) - Number(closingExpected)) >= 1e-9;
+                        return (
+                          <tr key={row.clientKey || index} className="border-b border-outline-variant/50">
+                            <td className="py-2 font-semibold">{row.item || 'Stock item'}</td>
+                            <td className="py-2">{row.unit || 'units'}</td>
+                            <td className="py-2 font-semibold">{liveQuantity} {row.unit}</td>
+                            <td className="py-2">
+                              <input aria-label={`Opening count ${row.item || 'stock item'}`} type="number" min="0" step="any" value={row.opening ?? ''} onChange={(event) => updateInventoryCount(index, 'opening', event.target.value)} className="input-field w-24" />
+                              <p className="mt-1 text-[10px] text-surface-on-variant">System at opening: {openingExpected} {row.unit}</p>
+                              {hasOpeningVariance && <p className="mt-1 text-[10px] font-semibold text-error">Different from system stock. Explain why.</p>}
+                              <input aria-label={`Reason for opening variance ${row.item || 'stock item'}`} required={hasOpeningVariance} maxLength={500} value={row.openingReason || ''} onChange={(event) => updateInventoryCount(index, 'openingReason', event.target.value)} placeholder={hasOpeningVariance ? 'Required: explain difference' : 'Reason if different'} className="input-field mt-1 w-40" />
+                            </td>
+                            <td className="py-2">
+                              <input aria-label={`Added prep ${row.item || 'stock item'}`} type="number" min="0" step="any" value={row.added ?? ''} onChange={(event) => updateInventoryCount(index, 'added', event.target.value)} className="input-field w-24" />
+                              <p className="mt-1 text-[10px] text-surface-on-variant">System change: {prepDelta > 0 ? '+' : ''}{prepDelta} {row.unit}</p>
+                            </td>
+                            <td className="py-2">
+                              <input aria-label={`Closing count ${row.item || 'stock item'}`} type="number" min="0" step="any" value={row.closing ?? ''} onChange={(event) => updateInventoryCount(index, 'closing', event.target.value)} className="input-field w-24" />
+                              <p className="mt-1 text-[10px] text-surface-on-variant">System after prep: {closingExpected} {row.unit}</p>
+                              {hasClosingVariance && <p className="mt-1 text-[10px] font-semibold text-error">Different from system stock. Explain why.</p>}
+                              <input aria-label={`Reason for closing variance ${row.item || 'stock item'}`} required={hasClosingVariance} maxLength={500} value={row.closingReason || ''} onChange={(event) => updateInventoryCount(index, 'closingReason', event.target.value)} placeholder={hasClosingVariance ? 'Required: explain difference' : 'Reason if different'} className="input-field mt-1 w-40" />
+                            </td>
+                            <td className="py-2">
+                              <select aria-label={`Status for ${row.item || 'stock item'}`} value={row.status || 'ok'} onChange={(event) => updateInventoryCount(index, 'status', event.target.value)} className="input-field">
+                                <option value="ok">OK</option><option value="restock">Needs restock</option><option value="prep">Needs prep</option>
+                              </select>
+                              <p className={`mt-1 font-semibold ${row.confirmationStatus === 'variance' ? 'text-error' : 'text-success'}`}>
+                                {row.confirmationStatus === 'variance' ? 'Variance · reason recorded' : row.confirmationStatus === 'matches' ? 'Matches system' : 'Not counted'}
+                              </p>
+                            </td>
+                            <td className="py-2">
+                              {row.staffCounts?.length > 0
+                                ? row.staffCounts.map((count) => <p key={count.userId} className="mb-1">
+                                  <strong>{count.staffName}:</strong> open {count.opening === '' ? '—' : count.opening}
+                                  {' · '}prep +{count.added || 0}
+                                  {' · '}close {count.closing === '' ? '—' : count.closing}
+                                  {[count.openingReason, count.closingReason].filter(Boolean).map((reason) => ` · ${reason}`).join('')}
+                                </p>)
+                                : <span className="text-surface-on-variant">No count submitted.</span>}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

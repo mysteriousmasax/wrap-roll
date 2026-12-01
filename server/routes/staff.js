@@ -5,10 +5,29 @@ import { hashPin } from '../utils/pins.js';
 import { broadcast } from '../ws.js';
 import { restaurantTime } from '../utils/localTime.js';
 import { attendanceMetrics, getShiftSchedule, getShiftScheduleForTime, lateMinutesAt, overtimeMinutesAt, timeMinutes } from '../utils/shiftTime.js';
+import { defaultFullDaySchedule, fullDayScheduleForDate, normalizeFullDaySchedule, parseFullDaySchedule } from '../utils/fullDaySchedule.js';
 import { getCustomRoleEntries, getRolePageAccess, normalizeCustomRole, normalizePageAccess, normalizeRoleName } from '../utils/roles.js';
 import { normalizeTanzanianPhone } from '../../shared/phone.js';
 
 const router = Router();
+const fullDayScheduleSettingKey = 'full_day_schedule';
+
+function storedFullDaySchedule() {
+  const value = db.prepare('SELECT value FROM settings WHERE key = ?').get(fullDayScheduleSettingKey)?.value;
+  return value ? parseFullDaySchedule(value) : defaultFullDaySchedule();
+}
+
+function isFullDayStaff(staff) {
+  return /(?:full|all|whole)[ -]*day/i.test(String(staff.shift || ''));
+}
+
+function scheduleForStaffDate(staff, date, time = '') {
+  if (isFullDayStaff(staff)) {
+    const weeklySchedule = storedFullDaySchedule();
+    if (weeklySchedule.enabled) return fullDayScheduleForDate(weeklySchedule, date);
+  }
+  return time ? getShiftScheduleForTime(staff, time) : getShiftSchedule(staff);
+}
 
 function mapStaff(row) {
   return {
@@ -49,17 +68,21 @@ function applyClockAction(staff, action, latitude, longitude, shiftOverride = ''
   if (action === 'in') {
     const alreadyActive = db.prepare("SELECT id FROM shift_logs WHERE staff_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1").get(staff.id);
     if (alreadyActive) throw new Error('You are already clocked in.');
-    const schedule = shiftOverride ? getShiftSchedule(staff, shiftOverride) : getShiftScheduleForTime(staff, local.time);
-    const late = lateMinutesAt(local.time, schedule.start);
+    const isFullDay = shiftOverride === 'full_day' || (!shiftOverride && isFullDayStaff(staff));
+    const schedule = isFullDay
+      ? scheduleForStaffDate(staff, local.date)
+      : shiftOverride ? getShiftSchedule(staff, shiftOverride) : getShiftScheduleForTime(staff, local.time);
+    const shiftSchedule = schedule || { label: 'full_day', start: null, end: null };
+    const late = lateMinutesAt(local.time, shiftSchedule.start);
     db.transaction(() => {
       db.prepare('UPDATE staff SET status = ?, clock_in = ? WHERE id = ?').run('on-clock', local.time, staff.id);
       db.prepare(`INSERT INTO shift_logs
         (staff_id, staff_name, shift_date, start_time, status, notes, clock_in_latitude, clock_in_longitude, started_at,
           scheduled_start_time, scheduled_end_time, late_minutes, overtime_minutes, attendance_source)
         VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, 0, 'clock')`)
-        .run(staff.id, staff.name, local.date, local.time, schedule.label, location.latitude, location.longitude, now.toISOString(), schedule.start || null, schedule.end || null, late);
+        .run(staff.id, staff.name, local.date, local.time, shiftSchedule.label, location.latitude, location.longitude, now.toISOString(), shiftSchedule.start || null, shiftSchedule.end || null, late);
     })();
-    return { action: 'clock_in', lateMinutes: late, schedule };
+    return { action: 'clock_in', lateMinutes: late, schedule: shiftSchedule };
   }
 
   const openShift = db.prepare("SELECT * FROM shift_logs WHERE staff_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1").get(staff.id);
@@ -109,8 +132,8 @@ function buildShiftWorkspace(staff) {
     staff: mapStaff(staff),
     date,
     shift: active
-      ? getShiftSchedule(staff, active.notes)
-      : getShiftScheduleForTime(staff, now.time),
+      ? { label: active.notes || 'morning', start: active.scheduled_start_time || '', end: active.scheduled_end_time || '' }
+      : scheduleForStaffDate(staff, now.date, now.time),
     active,
     attendance: attendance.map((row) => ({ ...row, late_minutes: Number(row.late_minutes || 0), overtime_minutes: Number(row.overtime_minutes || 0) })),
     history: history.map((row) => ({ ...row, late_minutes: Number(row.late_minutes || 0), overtime_minutes: Number(row.overtime_minutes || 0) })),
@@ -147,6 +170,12 @@ function activityForStaff(staffId, userId) {
 
 function mapTrackingStaff(row) {
   const mapped = mapStaff(row);
+  const currentDate = today();
+  const plannedSchedule = isFullDayStaff(row) ? scheduleForStaffDate(row, currentDate) : null;
+  if (plannedSchedule && storedFullDaySchedule().enabled) {
+    mapped.morningStartTime = plannedSchedule.start || '';
+    mapped.eveningEndTime = plannedSchedule.end || '';
+  }
   const shift = db.prepare(`SELECT * FROM shift_logs
     WHERE staff_id = ? AND attendance_source = 'clock' AND (shift_date = ? OR status = 'active')
     ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, id DESC LIMIT 1`).get(row.id, today());
@@ -175,6 +204,25 @@ router.get('/', authMiddleware, (req, res) => {
 
 router.get('/roles', authMiddleware, requireRole('admin'), (_req, res) => {
   res.json(customRoles());
+});
+
+router.get('/full-day-schedule', authMiddleware, requireRole('admin', 'manager'), (_req, res) => {
+  res.json(storedFullDaySchedule());
+});
+
+router.put('/full-day-schedule', authMiddleware, requireRole('admin', 'manager'), (req, res) => {
+  let schedule;
+  try {
+    schedule = normalizeFullDaySchedule(req.body);
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
+  db.prepare(`INSERT INTO settings (key, value) VALUES (?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
+    .run(fullDayScheduleSettingKey, JSON.stringify(schedule));
+  broadcast('settings:updated', { [fullDayScheduleSettingKey]: JSON.stringify(schedule) });
+  broadcast('staff:updated', { action: 'full_day_schedule_updated' });
+  res.json(schedule);
 });
 
 router.get('/tracking', authMiddleware, (req, res) => {
