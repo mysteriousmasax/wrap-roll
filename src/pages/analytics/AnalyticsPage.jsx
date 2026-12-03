@@ -697,13 +697,15 @@ export default function AnalyticsPage() {
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
           {['morning', 'evening', 'full_day'].map((shift) => {
             const handover = shiftHandovers[shift];
-            const reconciliationRows = Object.entries(handover?.reconciliation || {}).filter(([channel]) => channel !== 'cashFloat');
+            const allReconciliationRows = Object.entries(handover?.reconciliation || {});
+            const reconciliationRows = allReconciliationRows.filter(([channel]) => channel !== 'cashFloat');
             const expectedRows = reconciliationRows.filter(([, row]) => row.expected !== '' && Number.isFinite(Number(row.expected)));
             const expectedTotal = expectedRows.reduce((total, [, row]) => total + Number(row.expected), 0);
             const expectedCash = Number(handover?.reconciliation?.cashSales?.expected) || 0;
+            const expectedCashFloat = Number(handover?.reconciliation?.cashFloat?.expected) || 0;
             const expectedLipaNamba = Number(handover?.reconciliation?.mobileMoney?.expected) || 0;
             const expectedOtherTenders = expectedTotal - expectedCash - expectedLipaNamba;
-            const staffReconciliationEntries = reconciliationRows.flatMap(([channel, row]) => (
+            const staffReconciliationEntries = allReconciliationRows.flatMap(([channel, row]) => (
               (row.countEntries || []).map((entry) => ({ ...entry, channel, expected: Number(row.expected) || 0 }))
             ));
             const staffCountIds = [...new Set(staffReconciliationEntries.map((entry) => Number(entry.userId)))];
@@ -725,8 +727,12 @@ export default function AnalyticsPage() {
 
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                   <div className="rounded-xl bg-[#fbf6ee] p-3">
-                    <p className="text-[9px] font-bold uppercase text-[#746e67]">Expected cash</p>
+                    <p className="text-[9px] font-bold uppercase text-[#746e67]">Expected cash takings</p>
                     <p className="mt-1 text-sm font-bold text-[#1f1d1b]">{expectedRows.length ? formatCurrency(expectedCash) : '—'}</p>
+                  </div>
+                  <div className="rounded-xl bg-[#fbf6ee] p-3">
+                    <p className="text-[9px] font-bold uppercase text-[#746e67]">Expected cash float</p>
+                    <p className="mt-1 text-sm font-bold text-[#1f1d1b]">{shiftSummaryLoading ? 'Loading…' : handover ? formatCurrency(expectedCashFloat) : '—'}</p>
                   </div>
                   <div className="rounded-xl bg-[#fbf6ee] p-3">
                     <p className="text-[9px] font-bold uppercase text-[#746e67]">Expected Lipa Namba</p>
@@ -762,7 +768,7 @@ export default function AnalyticsPage() {
                         const variance = Number(entry.actual) - entry.expected;
                         return <article key={`${entry.userId}-${entry.channel}`} className="rounded-lg border border-[#ebdccb] p-3 text-xs">
                           <div className="flex flex-wrap items-start justify-between gap-2"><p className="font-bold">{entry.staffName || `Staff #${entry.userId}`}</p><p className={`font-semibold ${variance === 0 ? 'text-[#227653]' : 'text-[#ae002a]'}`}>{formatCurrency(variance)} variance</p></div>
-                          <p className="mt-1 capitalize text-[#746e67]">{entry.channel.replace(/([A-Z])/g, ' $1')}</p>
+                          <p className="mt-1 text-[#746e67]">{entry.channel === 'cashFloat' ? 'Cash float' : entry.channel.replace(/([A-Z])/g, ' $1')}</p>
                           <div className="mt-2 grid grid-cols-2 gap-2"><p>Expected: <strong>{formatCurrency(entry.expected)}</strong></p><p>Counted: <strong>{formatCurrency(entry.actual)}</strong></p></div>
                           {entry.notes && <p className="mt-2 break-words text-[#746e67]">Notes: {entry.notes}</p>}
                         </article>;
@@ -775,7 +781,7 @@ export default function AnalyticsPage() {
                           const variance = Number(entry.actual) - entry.expected;
                           return <tr key={`${entry.userId}-${entry.channel}`} className="border-b border-[#ebdccb]/70">
                             <td className="py-2 font-semibold">{entry.staffName || `Staff #${entry.userId}`}</td>
-                            <td className="py-2">{entry.channel.replace(/([A-Z])/g, ' $1')}</td>
+                            <td className="py-2">{entry.channel === 'cashFloat' ? 'Cash float' : entry.channel.replace(/([A-Z])/g, ' $1')}</td>
                             <td className="py-2">{formatCurrency(entry.expected)}</td>
                             <td className="py-2">{formatCurrency(entry.actual)}</td>
                             <td className={`py-2 font-semibold ${variance === 0 ? 'text-[#227653]' : 'text-[#ae002a]'}`}>{formatCurrency(variance)}</td>

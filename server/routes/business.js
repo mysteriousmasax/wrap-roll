@@ -462,15 +462,21 @@ router.put('/shift-handover', authMiddleware, (req, res) => {
   try {
     const saveHandover = db.transaction(() => {
       const submittedAt = now;
-      const insertPaymentCount = db.prepare(`INSERT OR IGNORE INTO shift_payment_reconciliation_counts
+      const insertPaymentCount = db.prepare(`INSERT INTO shift_payment_reconciliation_counts
         (shift_date, shift, channel, user_id, actual_amount, notes, submitted_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)`);
       paymentCounts.forEach((entry) => {
         const existingCount = db.prepare(`SELECT COUNT(*) AS count FROM shift_payment_reconciliation_counts
           WHERE shift_date = ? AND shift = ? AND channel = ?`).get(date, shift, entry.channel).count;
-        const ownCount = db.prepare(`SELECT 1 FROM shift_payment_reconciliation_counts
+        const ownCount = db.prepare(`SELECT actual_amount AS actualAmount, notes FROM shift_payment_reconciliation_counts
           WHERE shift_date = ? AND shift = ? AND channel = ? AND user_id = ?`).get(date, shift, entry.channel, req.user.id);
-        if (!ownCount && existingCount >= 2) {
+        if (ownCount) {
+          if (Number(ownCount.actualAmount) !== entry.amount || String(ownCount.notes || '') !== entry.notes) {
+            throw Object.assign(new Error(`Your ${entry.channel} count has already been submitted and cannot be changed.`), { status: 409 });
+          }
+          return;
+        }
+        if (existingCount >= 2) {
           throw Object.assign(new Error(`Two staff members have already submitted the ${entry.channel} count.`), { status: 409 });
         }
         insertPaymentCount.run(date, shift, entry.channel, req.user.id, entry.amount, entry.notes, submittedAt);

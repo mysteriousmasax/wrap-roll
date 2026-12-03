@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, CircleDollarSign, ClipboardCheck, Clock3, LogIn, LogOut, PackageCheck, Plus, Save, ShieldAlert } from 'lucide-react';
 import PageHeader from '../../components/layout/PageHeader';
 import Button from '../../components/ui/Button';
@@ -96,6 +96,24 @@ function withInventoryLinks(handover, items, date, shift) {
   };
 }
 
+function refreshInventoryLinks(handover, items) {
+  return {
+    ...handover,
+    inventoryCounts: (handover.inventoryCounts || []).map((row) => {
+      const match = items.find((item) => Number(item.id) === Number(row.inventoryId))
+        || items.find((item) => inventoryName(item) === String(row.item || '').trim().toLowerCase());
+      if (!match) return row;
+      return {
+        ...row,
+        inventoryId: row.inventoryId || match.id,
+        unit: match.unit || row.unit || 'units',
+        expectedQuantity: match.quantity,
+        liveQuantity: Number(match.quantity || 0),
+      };
+    }),
+  };
+}
+
 function displayMinutes(value) {
   const minutes = Number(value || 0);
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
@@ -123,6 +141,7 @@ export default function StaffShiftWorkspace() {
   const [working, setWorking] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const inventoryItemsRef = useRef(inventoryItems);
 
   useEffect(() => {
     let cancelled = false;
@@ -141,13 +160,17 @@ export default function StaffShiftWorkspace() {
   }, []);
 
   useEffect(() => {
+    inventoryItemsRef.current = inventoryItems;
+  }, [inventoryItems]);
+
+  useEffect(() => {
     if (!date || !inventoryReady) return undefined;
     let cancelled = false;
     api.getShiftHandover(date, shift)
-      .then((result) => { if (!cancelled) setHandover(withInventoryLinks(result, inventoryItems, date, shift)); })
+      .then((result) => { if (!cancelled) setHandover(withInventoryLinks(result, inventoryItemsRef.current, date, shift)); })
       .catch((requestError) => { if (!cancelled) setError(requestError.message || 'Unable to load payment and stock counts.'); });
     return () => { cancelled = true; };
-  }, [date, shift, inventoryReady, inventoryItems]);
+  }, [date, shift, inventoryReady]);
 
   useEffect(() => {
     if (!date) return undefined;
@@ -173,10 +196,11 @@ export default function StaffShiftWorkspace() {
         .catch((requestError) => setError(requestError.message || 'Unable to refresh the shift count.'));
     }
     if (event === 'inventory:updated') {
-      Promise.all([api.getShiftHandover(date, shift), api.getInventory()])
-        .then(([result, items]) => {
-          setInventoryItems(items || []);
-          setHandover(withInventoryLinks(result, items || [], date, shift));
+      api.getInventory()
+        .then((items) => {
+          const nextItems = items || [];
+          setInventoryItems(nextItems);
+          setHandover((current) => current ? refreshInventoryLinks(current, nextItems) : current);
         })
         .catch((requestError) => setError(requestError.message || 'Unable to refresh inventory after a stock update.'));
     }
@@ -269,10 +293,10 @@ export default function StaffShiftWorkspace() {
     }),
   }));
 
-  const addInventoryCount = () => {
-    const item = inventoryItems.find((entry) => String(entry.id) === selectedInventoryId);
+  const addInventoryItemToCount = (item) => {
     if (!item) return;
     setHandover((current) => {
+      if (!current) return current;
       if (current.inventoryCounts.some((row) => Number(row.inventoryId) === Number(item.id))) return current;
       return {
         ...current,
@@ -293,11 +317,17 @@ export default function StaffShiftWorkspace() {
     setSelectedInventoryId('');
   };
 
+  const addInventoryCount = () => {
+    const item = inventoryItems.find((entry) => String(entry.id) === selectedInventoryId);
+    addInventoryItemToCount(item);
+  };
+
   const saveNewStockItem = async (event) => {
     event.preventDefault();
     const name = newStockItem.name.trim();
     const unit = newStockItem.unit.trim() || 'units';
     if (!name) return setStockItemError('Enter a stock item name.');
+    if (!handover) return setStockItemError('Your shift count is still loading. Try again in a moment.');
 
     const existingItem = inventoryItems.find((item) => (
       inventoryName(item) === name.toLowerCase() && String(item.unit || 'units').trim().toLowerCase() === unit.toLowerCase()
@@ -305,8 +335,10 @@ export default function StaffShiftWorkspace() {
     if (existingItem) {
       const alreadyCounted = handover?.inventoryCounts?.some((row) => Number(row.inventoryId) === Number(existingItem.id));
       setInventoryItemSearch(existingItem.name);
-      setSelectedInventoryId(alreadyCounted ? '' : String(existingItem.id));
-      setMessage(alreadyCounted ? `${existingItem.name} is already in this shift's stock count.` : `${existingItem.name} already exists and is selected. Add it to this shift's count.`);
+      if (!alreadyCounted) addInventoryItemToCount(existingItem);
+      setMessage(alreadyCounted
+        ? `${existingItem.name} is already in this shift's stock count.`
+        : `${existingItem.name} already exists and was added to this shift's count. Enter its count, then save the shift close.`);
       setShowStockItemModal(false);
       setNewStockItem({ name: '', unit: 'units' });
       return;
@@ -319,8 +351,8 @@ export default function StaffShiftWorkspace() {
       const item = await api.createInventory({ name, quantity: 0, unit });
       setInventoryItems((current) => [...current, item]);
       setInventoryItemSearch(item.name);
-      setSelectedInventoryId(String(item.id));
-      setMessage(`${item.name} was added with zero stock. Add it to your shift count to reconcile its quantity.`);
+      addInventoryItemToCount(item);
+      setMessage(`${item.name} was created at zero live stock and added to this shift's count. Enter its quantity, then save the shift close. Only Added prep changes live stock.`);
       setShowStockItemModal(false);
       setNewStockItem({ name: '', unit: 'units' });
     } catch (requestError) {
@@ -370,6 +402,11 @@ export default function StaffShiftWorkspace() {
     bankTransfer: 'Bank transfer',
     other: 'Other',
   };
+  const paymentCountStatus = (row) => row.countStatus === 'matched' ? 'Matched by 2 staff'
+    : row.countStatus === 'pending-discrepancy' ? 'Counts differ · manager review needed'
+      : row.countStatus === 'awaiting-second-staff'
+        ? row.canSubmitCount ? 'One count saved · waiting for your count' : 'Your count is saved · waiting for second staff'
+        : 'Awaiting counts';
   const shortfalls = reconciliationRows.filter(([key, row]) => key !== 'cashFloat' && row.actual !== '' && Number(row.actual) < Number(row.expected || 0));
   const inventoryCounts = handover?.inventoryCounts || [];
   const inventoryDiscrepancies = inventoryCounts.filter((row) => row.confirmationStatus === 'variance');
@@ -481,13 +518,14 @@ export default function StaffShiftWorkspace() {
                       : <span aria-label={`Auto-calculated expected POS total for ${label}`} className="mt-0.5 block rounded-lg bg-surface-container-low px-2 py-1.5 text-xs font-semibold">{expected.toLocaleString()} TZS</span>}
                   </label>
                   <label className="text-[10px] font-semibold">Actual count
-                    <input aria-label={`Actual ${key === 'cashSales' ? 'cash takings counted' : key === 'mobileMoney' ? 'Lipa Namba statement total' : 'count'} for ${label}`} type="number" min="0" step="1" value={row.actual ?? ''} onChange={(event) => updateReconciliation(key, 'actual', event.target.value)} className="input-field mt-0.5 w-full px-2 py-1.5 text-xs" />
+                    <input aria-label={`Actual ${key === 'cashSales' ? 'cash takings counted' : key === 'mobileMoney' ? 'Lipa Namba statement total' : 'count'} for ${label}`} type="number" min="0" step="1" value={row.actual ?? ''} disabled={!row.canSubmitCount} onChange={(event) => updateReconciliation(key, 'actual', event.target.value)} className="input-field mt-0.5 w-full px-2 py-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-70" />
                   </label>
                 </div>
                 <details className="mt-1.5 text-[10px]">
                   <summary className="cursor-pointer font-semibold text-surface-on-variant">{row.notes ? 'Edit note' : 'Add note'}</summary>
-                  <input aria-label={`Notes for ${label}`} value={row.notes || ''} onChange={(event) => updateReconciliation(key, 'notes', event.target.value)} className="input-field mt-1 w-full min-w-0 px-2 py-1.5 text-xs" />
+                  <input aria-label={`Notes for ${label}`} value={row.notes || ''} disabled={!row.canSubmitCount} onChange={(event) => updateReconciliation(key, 'notes', event.target.value)} className="input-field mt-1 w-full min-w-0 px-2 py-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-70" />
                 </details>
+                <p className="mt-1 text-[9px] text-surface-on-variant">{row.canSubmitCount ? paymentCountStatus(row) : `${paymentCountStatus(row)}. Contact a manager if it needs correction.`}</p>
               </article>;
             })}
           </div>
@@ -497,7 +535,7 @@ export default function StaffShiftWorkspace() {
               <tbody>{reconciliationRows.map(([key, row]) => {
                 const expected = Number(row.expected) || 0;
                 const actual = Number(row.actual) || 0;
-                return <tr key={key} className="border-b border-outline-variant/50"><td className="py-2 font-semibold capitalize">{paymentChannelLabels[key] || key.replace(/([A-Z])/g, ' $1')}</td><td className="py-2">{key === 'cashFloat' ? <input aria-label={`Expected cash float for ${key}`} type="number" min="0" step="1" value={row.expected ?? ''} onChange={(event) => updateReconciliation(key, 'expected', event.target.value)} className="input-field w-36" /> : <span aria-label={`Auto-calculated expected POS total for ${paymentChannelLabels[key] || key}`} className="font-semibold">{expected.toLocaleString()} TZS</span>}</td><td className="py-2"><input aria-label={`Actual ${key === 'cashSales' ? 'cash takings counted' : key === 'mobileMoney' ? 'Lipa Namba statement total' : 'count'} for ${paymentChannelLabels[key] || key}`} type="number" min="0" step="1" value={row.actual ?? ''} onChange={(event) => updateReconciliation(key, 'actual', event.target.value)} className="input-field w-32" /></td><td className={`py-2 font-bold ${row.actual === '' ? '' : actual - expected === 0 ? 'text-success' : 'text-error'}`}>{row.actual === '' ? '—' : `${(actual - expected).toLocaleString()} TZS`}</td><td className="py-2"><input aria-label={`Notes for ${paymentChannelLabels[key] || key}`} value={row.notes || ''} onChange={(event) => updateReconciliation(key, 'notes', event.target.value)} className="input-field min-w-24" /></td></tr>;
+                return <tr key={key} className="border-b border-outline-variant/50"><td className="py-2 font-semibold capitalize">{paymentChannelLabels[key] || key.replace(/([A-Z])/g, ' $1')}<p className="text-[10px] font-normal text-surface-on-variant">{paymentCountStatus(row)}</p></td><td className="py-2">{key === 'cashFloat' ? <input aria-label={`Expected cash float for ${key}`} type="number" min="0" step="1" value={row.expected ?? ''} onChange={(event) => updateReconciliation(key, 'expected', event.target.value)} className="input-field w-36" /> : <span aria-label={`Auto-calculated expected POS total for ${paymentChannelLabels[key] || key}`} className="font-semibold">{expected.toLocaleString()} TZS</span>}</td><td className="py-2"><input aria-label={`Actual ${key === 'cashSales' ? 'cash takings counted' : key === 'mobileMoney' ? 'Lipa Namba statement total' : 'count'} for ${paymentChannelLabels[key] || key}`} type="number" min="0" step="1" value={row.actual ?? ''} disabled={!row.canSubmitCount} onChange={(event) => updateReconciliation(key, 'actual', event.target.value)} className="input-field w-32 disabled:cursor-not-allowed disabled:opacity-70" /></td><td className={`py-2 font-bold ${row.actual === '' ? '' : actual - expected === 0 ? 'text-success' : 'text-error'}`}>{row.actual === '' ? '—' : `${(actual - expected).toLocaleString()} TZS`}</td><td className="py-2"><input aria-label={`Notes for ${paymentChannelLabels[key] || key}`} value={row.notes || ''} disabled={!row.canSubmitCount} onChange={(event) => updateReconciliation(key, 'notes', event.target.value)} className="input-field min-w-24 disabled:cursor-not-allowed disabled:opacity-70" /></td></tr>;
               })}</tbody>
             </table>
           </div>
@@ -526,7 +564,7 @@ export default function StaffShiftWorkspace() {
                 {matchingAvailableInventoryItems.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.quantity} {item.unit || 'units'}</option>)}
               </select>
             </label>
-            <Button type="button" variant="secondary" onClick={() => { setStockItemError(''); setShowStockItemModal(true); }} className="w-full min-w-0 whitespace-nowrap px-2 text-xs"><Plus size={14} />New stock item</Button>
+            <Button type="button" variant="secondary" disabled={!handover} onClick={() => { setStockItemError(''); setShowStockItemModal(true); }} className="w-full min-w-0 whitespace-nowrap px-2 text-xs"><Plus size={14} />New stock item</Button>
             <Button type="button" variant="secondary" disabled={!selectedInventoryId} onClick={addInventoryCount} className="w-full min-w-0 whitespace-nowrap px-2 text-xs"><PackageCheck size={14} />Add to count</Button>
           </div>
           {inventoryDiscrepancies.length > 0 && <div role="alert" className="mb-3 rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-950">
@@ -682,11 +720,11 @@ export default function StaffShiftWorkspace() {
         <form onSubmit={saveNewStockItem} className="space-y-4">
           <Input label="Item name" value={newStockItem.name} onChange={(event) => setNewStockItem((current) => ({ ...current, name: event.target.value }))} autoFocus required />
           <Input label="Unit" value={newStockItem.unit} onChange={(event) => setNewStockItem((current) => ({ ...current, unit: event.target.value }))} placeholder="e.g. units, kg, loaves" required />
-          <p className="text-xs text-surface-on-variant">The item starts at zero live stock. Add it to this shift’s count to record what staff physically see; only added prep changes system stock.</p>
+          <p className="text-xs text-surface-on-variant">The item starts at zero live stock and is added to this shift’s count automatically. Enter the count, then save the shift close; only Added prep changes live stock.</p>
           {stockItemError && <p className="text-sm text-error" role="alert">{stockItemError}</p>}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={() => setShowStockItemModal(false)}>Cancel</Button>
-            <Button type="submit" disabled={creatingStockItem}>{creatingStockItem ? 'Adding...' : 'Create stock item'}</Button>
+            <Button type="submit" disabled={creatingStockItem || !handover}>{creatingStockItem ? 'Adding...' : 'Create stock item'}</Button>
           </div>
         </form>
       </Modal>
