@@ -46,22 +46,24 @@ const sameCount = (value, previousValue) => value !== '' && value != null
   && Number(value) === Number(previousValue);
 
 function getInventoryCountMetrics(row) {
-  const liveQuantity = Number(row.liveQuantity ?? row.expectedQuantity ?? 0);
+  const liveQuantity = row.liveQuantity == null && row.expectedQuantity == null
+    ? null
+    : Number(row.liveQuantity ?? row.expectedQuantity);
   const prepDelta = Number(row.added || 0) - Number(row.appliedAdded || 0);
   const openingExpected = sameCount(row.opening, row.currentStaffCount?.opening)
     ? row.openingExpectedQuantity ?? row.expectedQuantity ?? liveQuantity
     : liveQuantity;
   const closingExpected = sameCount(row.closing, row.currentStaffCount?.closing)
     && sameCount(row.added, row.currentStaffCount?.added)
-    ? row.closingExpectedQuantity ?? row.expectedQuantity ?? liveQuantity + prepDelta
-    : liveQuantity + prepDelta;
+    ? row.closingExpectedQuantity ?? row.expectedQuantity ?? (liveQuantity == null ? null : liveQuantity + prepDelta)
+    : liveQuantity == null ? null : liveQuantity + prepDelta;
   return {
     liveQuantity,
     prepDelta,
     openingExpected,
     closingExpected,
-    hasOpeningVariance: row.opening !== '' && Math.abs(Number(row.opening) - Number(openingExpected)) >= 1e-9,
-    hasClosingVariance: row.closing !== '' && Math.abs(Number(row.closing) - Number(closingExpected)) >= 1e-9,
+    hasOpeningVariance: row.opening !== '' && openingExpected != null && Math.abs(Number(row.opening) - Number(openingExpected)) >= 1e-9,
+    hasClosingVariance: row.closing !== '' && closingExpected != null && Math.abs(Number(row.closing) - Number(closingExpected)) >= 1e-9,
   };
 }
 
@@ -77,7 +79,7 @@ function withInventoryLinks(handover, items, date, shift) {
         inventoryId: row.inventoryId || match?.id || '',
         unit: match?.unit || row.unit || 'units',
         expectedQuantity: row.expectedQuantity ?? match?.quantity ?? null,
-        liveQuantity: Number(match?.quantity ?? row.liveQuantity ?? 0),
+        liveQuantity: match ? Number(match.quantity || 0) : row.liveQuantity == null ? null : Number(row.liveQuantity),
         appliedAdded: Number(ownCount?.appliedAdded || 0),
         openingExpectedQuantity: ownCount?.openingExpectedQuantity ?? ownCount?.expectedQuantity ?? null,
         closingExpectedQuantity: ownCount?.closingExpectedQuantity ?? ownCount?.expectedQuantity ?? null,
@@ -542,7 +544,7 @@ export default function StaffShiftWorkspace() {
         </Card>
 
         <Card className="min-w-0 p-4 sm:p-5">
-          <div className="mb-3 flex items-center justify-between gap-3"><div><p className="text-[10px] font-bold uppercase tracking-wider text-primary">Inventory close</p><h2 className="mt-1 font-display font-bold">Stock count</h2><p className="mt-1 text-xs text-surface-on-variant">Opening and closing counts document what you physically see; only prep added changes system stock. Explain any difference from live inventory.</p></div><PackageCheck size={20} className="text-primary" /></div>
+          <div className="mb-3 flex items-center justify-between gap-3"><div><p className="text-[10px] font-bold uppercase tracking-wider text-primary">Inventory close</p><h2 className="mt-1 font-display font-bold">Stock count</h2><p className="mt-1 text-xs text-surface-on-variant">Opening and closing readings are saved for this shift and do not change live inventory. Only prep added for inventory-linked items changes system stock.</p></div><PackageCheck size={20} className="text-primary" /></div>
           <div className="sticky top-[58px] z-20 -mx-4 mb-3 grid grid-cols-2 gap-2 border-b border-outline-variant bg-white/95 px-4 py-2 shadow-sm backdrop-blur sm:static sm:mx-0 sm:grid-cols-4 sm:border-0 sm:bg-transparent sm:p-0 sm:shadow-none">
             <label className="col-span-2 min-w-0 sm:col-span-1">
               <span className="sr-only">Find inventory items</span>
@@ -584,10 +586,10 @@ export default function StaffShiftWorkspace() {
                   <tr key={row.clientKey || index} className="border-b border-outline-variant/50">
                     <td className="py-2 font-semibold">{row.item || 'Stock item'}</td>
                     <td className="py-2">{row.unit || 'units'}</td>
-                    <td className="py-2 font-semibold">{liveQuantity} {row.unit}</td>
+                    <td className="py-2 font-semibold">{liveQuantity ?? '—'} {row.unit}</td>
                     <td className="py-2">
                       <input aria-label={`Opening count ${row.item || 'stock item'}`} type="number" min="0" step="any" value={row.opening ?? ''} onChange={(event) => updateInventoryCount(index, 'opening', event.target.value)} className="input-field w-24" />
-                      <p className="mt-1 text-[10px] text-surface-on-variant">System at opening: {openingExpected} {row.unit}</p>
+                      <p className="mt-1 text-[10px] text-surface-on-variant">System at opening: {openingExpected ?? '—'} {row.unit}</p>
                       {hasOpeningVariance && <p className="mt-1 text-[10px] font-semibold text-error">Different from system stock. Explain why.</p>}
                       <input aria-label={`Reason for opening variance ${row.item || 'stock item'}`} required={hasOpeningVariance} maxLength={500} value={row.openingReason || ''} onChange={(event) => updateInventoryCount(index, 'openingReason', event.target.value)} placeholder={hasOpeningVariance ? 'Required: explain difference' : 'Reason if different'} className="input-field mt-1 w-44" />
                     </td>
@@ -597,7 +599,7 @@ export default function StaffShiftWorkspace() {
                     </td>
                     <td className="py-2">
                       <input aria-label={`Closing count ${row.item || 'stock item'}`} type="number" min="0" step="any" value={row.closing ?? ''} onChange={(event) => updateInventoryCount(index, 'closing', event.target.value)} className="input-field w-24" />
-                      <p className="mt-1 text-[10px] text-surface-on-variant">System after prep: {closingExpected} {row.unit}</p>
+                      <p className="mt-1 text-[10px] text-surface-on-variant">System after prep: {closingExpected ?? '—'} {row.unit}</p>
                       {hasClosingVariance && <p className="mt-1 text-[10px] font-semibold text-error">Different from system stock. Explain why.</p>}
                       <input aria-label={`Reason for closing variance ${row.item || 'stock item'}`} required={hasClosingVariance} maxLength={500} value={row.closingReason || ''} onChange={(event) => updateInventoryCount(index, 'closingReason', event.target.value)} placeholder={hasClosingVariance ? 'Required: explain difference' : 'Reason if different'} className="input-field mt-1 w-44" />
                     </td>
@@ -610,7 +612,7 @@ export default function StaffShiftWorkspace() {
                         <option value="ok">OK</option><option value="restock">Needs restock</option><option value="prep">Needs prep</option>
                       </select>
                       <p className={`mt-1 font-semibold ${row.confirmationStatus === 'variance' ? 'text-error' : 'text-success'}`}>
-                        {row.confirmationStatus === 'variance' ? 'Variance · reason recorded' : row.confirmationStatus === 'matches' ? 'Matches system' : 'Not counted'}
+                        {row.confirmationStatus === 'variance' ? 'Variance · reason recorded' : row.confirmationStatus === 'matches' ? 'Matches system' : row.confirmationStatus === 'unverified' ? 'Saved · no live item' : 'Not counted'}
                       </p>
                     </td>
                     <td className="py-2">
@@ -639,7 +641,7 @@ export default function StaffShiftWorkspace() {
                   <div className="flex min-w-0 items-start justify-between gap-2">
                     <div className="min-w-0">
                       <h3 className="break-words text-xs font-bold">{row.item || 'Stock item'}</h3>
-                      <p className="mt-0.5 text-[10px] text-surface-on-variant">Live stock: <strong className="text-surface-on">{liveQuantity} {row.unit || 'units'}</strong></p>
+                      <p className="mt-0.5 text-[10px] text-surface-on-variant">Live stock: <strong className="text-surface-on">{liveQuantity ?? '—'} {row.unit || 'units'}</strong></p>
                     </div>
                     <label className="w-28 shrink-0 text-[10px] font-semibold text-surface-on-variant">Status
                       <select aria-label={`Status for ${row.item || 'stock item'}`} value={row.status || 'ok'} onChange={(event) => updateInventoryCount(index, 'status', event.target.value)} className="input-field mt-0.5 w-full px-2 py-1 text-xs">
@@ -652,7 +654,7 @@ export default function StaffShiftWorkspace() {
                       <label className="block text-[10px] font-semibold">Opening count
                         <input aria-label={`Opening count ${row.item || 'stock item'}`} type="number" min="0" step="any" value={row.opening ?? ''} onChange={(event) => updateInventoryCount(index, 'opening', event.target.value)} className="input-field mt-0.5 w-full px-2 py-1.5 text-xs" />
                       </label>
-                      <p className="mt-0.5 text-[9px] text-surface-on-variant">System: {openingExpected} {row.unit}</p>
+                      <p className="mt-0.5 text-[9px] text-surface-on-variant">System: {openingExpected ?? '—'} {row.unit}</p>
                       {hasOpeningVariance
                         ? <label className="mt-1 block text-[9px] font-semibold text-error">Required reason
                           <input aria-label={`Reason for opening variance ${row.item || 'stock item'}`} required maxLength={500} value={row.openingReason || ''} onChange={(event) => updateInventoryCount(index, 'openingReason', event.target.value)} placeholder="Explain opening difference" className="input-field mt-0.5 w-full min-w-0 px-2 py-1.5 text-xs" />
@@ -672,7 +674,7 @@ export default function StaffShiftWorkspace() {
                       <label className="block text-[10px] font-semibold">Closing count
                         <input aria-label={`Closing count ${row.item || 'stock item'}`} type="number" min="0" step="any" value={row.closing ?? ''} onChange={(event) => updateInventoryCount(index, 'closing', event.target.value)} className="input-field mt-0.5 w-full px-2 py-1.5 text-xs" />
                       </label>
-                      <p className="mt-0.5 text-[9px] text-surface-on-variant">System: {closingExpected} {row.unit}</p>
+                      <p className="mt-0.5 text-[9px] text-surface-on-variant">System: {closingExpected ?? '—'} {row.unit}</p>
                       {hasClosingVariance
                         ? <label className="mt-1 block text-[9px] font-semibold text-error">Required reason
                           <input aria-label={`Reason for closing variance ${row.item || 'stock item'}`} required maxLength={500} value={row.closingReason || ''} onChange={(event) => updateInventoryCount(index, 'closingReason', event.target.value)} placeholder="Explain closing difference" className="input-field mt-0.5 w-full min-w-0 px-2 py-1.5 text-xs" />

@@ -101,6 +101,13 @@ const DEFAULT_HANDOVER_COUNTS = [
 function inventoryCountStatus(staffCounts = []) {
   const counted = staffCounts.filter((count) => ['opening', 'closing'].some((field) => count[field] !== '' && count[field] != null));
   if (!counted.length) return 'not-counted';
+  const comparable = counted.some((count) => ['opening', 'closing'].some((field) => {
+    const expected = field === 'opening'
+      ? count.openingExpectedQuantity ?? count.expectedQuantity
+      : count.closingExpectedQuantity ?? count.expectedQuantity;
+    return expected != null && count[field] !== '' && count[field] != null;
+  }));
+  if (!comparable) return 'unverified';
   const hasVariance = counted.some((count) => ['opening', 'closing'].some((field) => {
     if (count[field] === '' || count[field] == null) return false;
     const expected = field === 'opening'
@@ -499,10 +506,51 @@ router.put('/shift-handover', authMiddleware, (req, res) => {
       for (const [index, row] of normalizedCounts.entries()) {
         const existing = existingFor(row);
         const item = resolveInventoryItem(row);
-        if (!item && row.closing !== '') throw new Error(`Add “${row.item}” to inventory before reconciling its closing count.`);
+        if (!item && !existing && row.closing !== '') throw new Error(`Add “${row.item}” to inventory before reconciling its closing count.`);
         if (!item && !existing) throw Object.assign(new Error(`Select “${row.item}” from inventory before adding it to this shift.`), { status: 403 });
         if (!item) {
-          normalizedCounts[index] = { ...row, ...existing, staffCounts: existing.staffCounts || [] };
+          const storageCounts = normalizeShiftStorageCounts(row.storageCounts);
+          if (storageCounts) {
+            const storageTotal = shiftStorageCountColumns.reduce((sum, column) => sum + storageCounts[column], 0);
+            if (row.closing === '') row.closing = storageTotal;
+            else if (Math.abs(row.closing - storageTotal) > 1e-9) {
+              throw new Error(`${row.item} closing stock must equal the total of its storage location counts.`);
+            }
+          }
+          const staffCounts = Array.isArray(existing.staffCounts) ? [...existing.staffCounts] : [];
+          const staffCountIndex = staffCounts.findIndex((count) => String(count.userId) === String(req.user.id));
+          const previousStaffCount = staffCountIndex >= 0 ? staffCounts[staffCountIndex] : null;
+          const addedQuantity = row.added === '' ? Number(previousStaffCount?.appliedAdded || 0) : Number(row.added);
+          const currentStaffCount = {
+            userId: Number(req.user.id),
+            staffName: req.user?.name || req.user?.username || 'Staff',
+            opening: row.opening,
+            openingExpectedQuantity: null,
+            openingReason: row.openingReason,
+            added: addedQuantity,
+            appliedAdded: addedQuantity,
+            closing: row.closing,
+            closingExpectedQuantity: null,
+            closingReason: row.closingReason,
+            expectedQuantity: null,
+            status: row.status,
+            storageCounts,
+            countedAt: now,
+          };
+          const hasCount = [row.opening, row.added, row.closing].some((value) => value !== '') || storageCounts !== null;
+          if (hasCount) {
+            if (staffCountIndex >= 0) staffCounts[staffCountIndex] = currentStaffCount;
+            else staffCounts.push(currentStaffCount);
+          }
+          normalizedCounts[index] = {
+            ...existing,
+            ...row,
+            inventoryId: null,
+            expectedQuantity: null,
+            added: addedQuantity,
+            storageCounts,
+            staffCounts,
+          };
           continue;
         }
         const unitFactor = getStockUnitConversionFactor(row.unit, item.unit || row.unit);

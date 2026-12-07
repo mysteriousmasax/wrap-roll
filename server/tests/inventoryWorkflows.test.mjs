@@ -160,6 +160,31 @@ test('handover records independent stock observations and applies prep additions
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM inventory_audit WHERE inventory_id = ?').get(mozzarellaId).count, 1);
     assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM notifications
       WHERE title = 'Opening stock variance: Test Mozzarella' AND audience_user_id = ?`).get(userId).count, 1);
+    const reopenedHandover = await fetch(`${base}/business/shift-handover?date=2026-10-10&shift=morning`, { headers });
+    assert.equal(reopenedHandover.status, 200);
+    const reopenedCount = (await reopenedHandover.json()).inventoryCounts[0].currentStaffCount;
+    assert.equal(reopenedCount.opening, 8, 'the same staff member sees their saved opening count after reopening the shift');
+    assert.equal(reopenedCount.closing, 4, 'the same staff member sees their saved closing count after reopening the shift');
+    assert.equal(db.prepare('SELECT quantity FROM inventory WHERE id = ?').get(mozzarellaId).quantity, 10, 'reading a saved count does not overwrite live inventory');
+
+    const defaultHandoverResponse = await fetch(`${base}/business/shift-handover?date=2026-10-12&shift=morning`, { headers });
+    const defaultHandover = await defaultHandoverResponse.json();
+    const unlinkedCounts = defaultHandover.inventoryCounts.map((row) => row.item === 'White Bread Rolls'
+      ? { ...row, opening: 12, closing: 9 }
+      : row);
+    const saveUnlinkedCount = await fetch(`${base}/business/shift-handover`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ date: '2026-10-12', shift: 'morning', reconciliation: {}, inventoryCounts: unlinkedCounts }),
+    });
+    assert.equal(saveUnlinkedCount.status, 200);
+    const unlinkedSaved = (await saveUnlinkedCount.json()).inventoryCounts.find((row) => row.item === 'White Bread Rolls');
+    assert.equal(unlinkedSaved.confirmationStatus, 'unverified', 'unlinked shift readings are saved without claiming comparison to live inventory');
+    const reopenedUnlinkedHandover = await fetch(`${base}/business/shift-handover?date=2026-10-12&shift=morning`, { headers });
+    const reopenedUnlinkedCount = (await reopenedUnlinkedHandover.json()).inventoryCounts.find((row) => row.item === 'White Bread Rolls');
+    assert.equal(reopenedUnlinkedCount.currentStaffCount.opening, 12, 'unlinked opening counts persist after reopening the shift');
+    assert.equal(reopenedUnlinkedCount.currentStaffCount.closing, 9, 'unlinked closing counts persist after reopening the shift');
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM inventory WHERE lower(name) = lower('White Bread Rolls')").get().count, 0, 'saving an unlinked reading does not create or alter live inventory');
 
     const storageCountId = db.prepare(`INSERT INTO inventory
       (name, quantity, unit, threshold, back_freezer_chiller, refrigerator, front_sandwich, front_pizza, front_burger)
