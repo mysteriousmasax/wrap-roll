@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, CircleDollarSign, ClipboardCheck, Clock3, LogIn, LogOut, PackageCheck, Plus, Save, ShieldAlert } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, CircleDollarSign, ClipboardCheck, Clock3, LogIn, LogOut, PackageCheck, Plus, Save, ShieldAlert, Trash2 } from 'lucide-react';
 import PageHeader from '../../components/layout/PageHeader';
 import Button from '../../components/ui/Button';
 import Card from '../../components/ui/Card';
@@ -279,6 +279,11 @@ export default function StaffShiftWorkspace() {
     inventoryCounts: current.inventoryCounts.map((row, rowIndex) => rowIndex === index ? { ...row, [field]: value } : row),
   }));
 
+  const removeInventoryCount = (index) => setHandover((current) => current ? ({
+    ...current,
+    inventoryCounts: current.inventoryCounts.filter((_, rowIndex) => rowIndex !== index),
+  }) : current);
+
   const updateInventoryStorageCount = (index, column, value) => setHandover((current) => ({
     ...current,
     inventoryCounts: current.inventoryCounts.map((row, rowIndex) => {
@@ -411,6 +416,7 @@ export default function StaffShiftWorkspace() {
         : 'Awaiting counts';
   const shortfalls = reconciliationRows.filter(([key, row]) => key !== 'cashFloat' && row.actual !== '' && Number(row.actual) < Number(row.expected || 0));
   const inventoryCounts = handover?.inventoryCounts || [];
+  const canManageShiftInventory = ['admin', 'manager', 'executive'].includes(role);
   const inventoryDiscrepancies = inventoryCounts.filter((row) => row.confirmationStatus === 'variance');
   const availableInventoryItems = inventoryItems.filter((item) => !inventoryCounts.some((row) => (
     Number(row.inventoryId) === Number(item.id) || inventoryName(row) === inventoryName(item)
@@ -582,9 +588,10 @@ export default function StaffShiftWorkspace() {
               </tr></thead>
               <tbody>{matchingInventoryCounts.map(({ row, index }) => {
                 const { liveQuantity, prepDelta, openingExpected, closingExpected, hasOpeningVariance, hasClosingVariance } = getInventoryCountMetrics(row);
+                const canRemove = canManageShiftInventory || !row.staffCounts?.length;
                 return (
                   <tr key={row.clientKey || index} className="border-b border-outline-variant/50">
-                    <td className="py-2 font-semibold">{row.item || 'Stock item'}</td>
+                    <td className="py-2 font-semibold"><div className="flex items-center justify-between gap-2"><span>{row.item || 'Stock item'}</span><button type="button" disabled={!canRemove} onClick={() => removeInventoryCount(index)} title={canRemove ? `Remove ${row.item} from this shift` : 'This item has submitted staff counts and cannot be removed'} aria-label={`Remove ${row.item} from this shift`} className="rounded-md p-1.5 text-error hover:bg-error/5 disabled:cursor-not-allowed disabled:opacity-40"><Trash2 size={14} /></button></div></td>
                     <td className="py-2">{row.unit || 'units'}</td>
                     <td className="py-2 font-semibold">{liveQuantity ?? '—'} {row.unit}</td>
                     <td className="py-2">
@@ -636,6 +643,7 @@ export default function StaffShiftWorkspace() {
             {matchingInventoryCounts.map(({ row, index }) => {
               const { liveQuantity, prepDelta, openingExpected, closingExpected, hasOpeningVariance, hasClosingVariance } = getInventoryCountMetrics(row);
               const hasStorageCounts = shiftStorageLocations.some(({ column }) => row.storageCounts?.[column] !== '' && row.storageCounts?.[column] != null);
+              const canRemove = canManageShiftInventory || !row.staffCounts?.length;
               return (
                 <article key={row.clientKey || index} className="rounded-xl border border-outline-variant bg-white p-2.5">
                   <div className="flex min-w-0 items-start justify-between gap-2">
@@ -643,11 +651,14 @@ export default function StaffShiftWorkspace() {
                       <h3 className="break-words text-xs font-bold">{row.item || 'Stock item'}</h3>
                       <p className="mt-0.5 text-[10px] text-surface-on-variant">Live stock: <strong className="text-surface-on">{liveQuantity ?? '—'} {row.unit || 'units'}</strong></p>
                     </div>
-                    <label className="w-28 shrink-0 text-[10px] font-semibold text-surface-on-variant">Status
-                      <select aria-label={`Status for ${row.item || 'stock item'}`} value={row.status || 'ok'} onChange={(event) => updateInventoryCount(index, 'status', event.target.value)} className="input-field mt-0.5 w-full px-2 py-1 text-xs">
-                        <option value="ok">OK</option><option value="restock">Needs restock</option><option value="prep">Needs prep</option>
-                      </select>
-                    </label>
+                    <div className="flex shrink-0 items-start gap-2">
+                      <button type="button" disabled={!canRemove} onClick={() => removeInventoryCount(index)} title={canRemove ? `Remove ${row.item} from this shift` : 'This item has submitted staff counts and cannot be removed'} aria-label={`Remove ${row.item} from this shift`} className="mt-4 flex items-center gap-1 rounded-md p-1.5 text-[10px] font-semibold text-error hover:bg-error/5 disabled:cursor-not-allowed disabled:opacity-40"><Trash2 size={14} /><span>Remove</span></button>
+                      <label className="w-28 text-[10px] font-semibold text-surface-on-variant">Status
+                        <select aria-label={`Status for ${row.item || 'stock item'}`} value={row.status || 'ok'} onChange={(event) => updateInventoryCount(index, 'status', event.target.value)} className="input-field mt-0.5 w-full px-2 py-1 text-xs">
+                          <option value="ok">OK</option><option value="restock">Needs restock</option><option value="prep">Needs prep</option>
+                        </select>
+                      </label>
+                    </div>
                   </div>
                   <div className="mt-2 grid grid-cols-2 gap-2 xl:grid-cols-3">
                     <div className="min-w-0 rounded-lg bg-surface-container-low p-2">

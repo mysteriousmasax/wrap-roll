@@ -186,6 +186,49 @@ test('handover records independent stock observations and applies prep additions
     assert.equal(reopenedUnlinkedCount.currentStaffCount.closing, 9, 'unlinked closing counts persist after reopening the shift');
     assert.equal(db.prepare("SELECT COUNT(*) AS count FROM inventory WHERE lower(name) = lower('White Bread Rolls')").get().count, 0, 'saving an unlinked reading does not create or alter live inventory');
 
+    const removableHandoverResponse = await fetch(`${base}/business/shift-handover?date=2026-10-13&shift=morning`, { headers: confirmingHeaders });
+    const removableHandover = await removableHandoverResponse.json();
+    const saveWithoutUncountedItem = await fetch(`${base}/business/shift-handover`, {
+      method: 'PUT',
+      headers: confirmingHeaders,
+      body: JSON.stringify({
+        date: '2026-10-13',
+        shift: 'morning',
+        reconciliation: {},
+        inventoryCounts: removableHandover.inventoryCounts.filter((row) => row.item !== 'White Bread Rolls'),
+      }),
+    });
+    assert.equal(saveWithoutUncountedItem.status, 200, 'staff can remove an uncounted item from this shift');
+    const reopenedWithoutItem = await fetch(`${base}/business/shift-handover?date=2026-10-13&shift=morning`, { headers: confirmingHeaders });
+    assert.ok(!(await reopenedWithoutItem.json()).inventoryCounts.some((row) => row.item === 'White Bread Rolls'), 'removed shift item stays removed when the shift is reopened');
+
+    const countedHandoverResponse = await fetch(`${base}/business/shift-handover?date=2026-10-14&shift=morning`, { headers: confirmingHeaders });
+    const countedHandover = await countedHandoverResponse.json();
+    const saveSubmittedCount = await fetch(`${base}/business/shift-handover`, {
+      method: 'PUT',
+      headers: confirmingHeaders,
+      body: JSON.stringify({
+        date: '2026-10-14',
+        shift: 'morning',
+        reconciliation: {},
+        inventoryCounts: countedHandover.inventoryCounts.map((row) => row.item === 'White Bread Rolls'
+          ? { ...row, opening: 0 }
+          : row),
+      }),
+    });
+    assert.equal(saveSubmittedCount.status, 200);
+    const removeSubmittedCount = await fetch(`${base}/business/shift-handover`, {
+      method: 'PUT',
+      headers: confirmingHeaders,
+      body: JSON.stringify({
+        date: '2026-10-14',
+        shift: 'morning',
+        reconciliation: {},
+        inventoryCounts: countedHandover.inventoryCounts.filter((row) => row.item !== 'White Bread Rolls'),
+      }),
+    });
+    assert.equal(removeSubmittedCount.status, 403, 'staff cannot remove an item after staff counts have been submitted');
+
     const storageCountId = db.prepare(`INSERT INTO inventory
       (name, quantity, unit, threshold, back_freezer_chiller, refrigerator, front_sandwich, front_pizza, front_burger)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)

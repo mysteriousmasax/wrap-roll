@@ -496,10 +496,13 @@ router.put('/shift-handover', authMiddleware, (req, res) => {
         : db.prepare(`SELECT * FROM inventory WHERE lower(trim(name)) = lower(?) AND lower(trim(unit)) = lower(?)
           AND COALESCE(deleted_at, '') = '' ORDER BY id LIMIT 1`).get(row.item, row.unit);
       if (!['admin', 'manager', 'executive'].includes(req.user?.role)) {
-        const keepsExistingItems = existingCounts.every((existing) => normalizedCounts.some((row) => sameInventoryCountItem(row, existing)));
+        const keepsSubmittedCounts = existingCounts.every((existing) => {
+          const remainsInShift = normalizedCounts.some((row) => sameInventoryCountItem(row, existing));
+          return remainsInShift || !existing.staffCounts?.length;
+        });
         const additionsAreInInventory = normalizedCounts.every((row) => existingFor(row) || resolveInventoryItem(row));
-        if (!keepsExistingItems || !additionsAreInInventory) {
-          throw Object.assign(new Error('You can add items from inventory, but cannot remove existing shift count items.'), { status: 403 });
+        if (!keepsSubmittedCounts || !additionsAreInInventory) {
+          throw Object.assign(new Error('You can remove uncounted shift items, but cannot remove items with submitted staff counts.'), { status: 403 });
         }
       }
       const seenInventoryIds = new Set();
