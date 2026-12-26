@@ -43,6 +43,16 @@ const allowedOrigins = (process.env.CORS_ORIGIN || 'http://localhost:5173')
   .split(',')
   .map((origin) => origin.trim())
   .filter(Boolean);
+const nativeAppOrigins = [
+  'http://localhost',
+  'http://localhost:5173',
+  'https://localhost',
+  'capacitor://localhost',
+  'ionic://localhost',
+];
+for (const origin of nativeAppOrigins) {
+  if (!allowedOrigins.includes(origin)) allowedOrigins.push(origin);
+}
 const isAllowedOrigin = (origin) => {
   if (!origin) return true;
   if (allowedOrigins.includes(origin)) return true;

@@ -99,11 +99,15 @@ export async function request(path, options = {}) {
   if (token) headers.Authorization = `Bearer ${token}`;
   const method = String(options.method || 'GET').toUpperCase();
   const cacheable = method === 'GET';
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 15000);
+  const fetchOptions = { cache: 'no-store', ...options, headers, signal: controller.signal };
 
   let res;
   try {
-    res = await fetch(`${API_BASE}${path}`, { cache: 'no-store', ...options, headers });
+    res = await fetch(`${API_BASE}${path}`, fetchOptions);
   } catch (error) {
+    window.clearTimeout(timeout);
     if (cacheable) {
       const cached = readCachedResponse(path);
       if (cached !== null) return cached;
@@ -129,9 +133,10 @@ export async function request(path, options = {}) {
     }
     throw new ApiError('Offline — server connection unavailable.', 0);
   }
+  window.clearTimeout(timeout);
 
   const data = await res.json().catch(() => ({}));
-  if (cacheable && res.status === 401 && path !== '/auth/login') {
+  if (cacheable && res.status === 401 && path !== '/auth/login' && !navigator.onLine) {
     const cached = readCachedResponse(path);
     if (cached !== null) return cached;
   }
