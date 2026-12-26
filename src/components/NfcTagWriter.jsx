@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Copy, Plus, Radio, ScanLine, Trash2, X } from 'lucide-react';
 import Button from './ui/Button';
+import { isAndroidNativeApp, NativeNfc } from '../native/nfc';
 
 const uriPrefixes = [
   '', 'http://www.', 'https://www.', 'http://', 'https://', 'tel:', 'mailto:',
@@ -340,6 +341,42 @@ export default function NfcTagWriter({ url, label = 'NFC tag', linkType = 'Websi
 
   const writeRecords = async () => {
     setStatus('');
+    if (isAndroidNativeApp()) {
+      if (!records.length) {
+        setStatus('Add at least one record before writing the tag.');
+        return;
+      }
+      let nativeRecords;
+      try {
+        nativeRecords = (await Promise.all(records.map(async (record) => {
+          const built = buildNdefRecords(record);
+          return Promise.all(built.map(async (ndefRecord) => {
+            if (ndefRecord.file) {
+              const bytes = new Uint8Array(await ndefRecord.file.arrayBuffer());
+              return { ...ndefRecord, data: Array.from(bytes) };
+            }
+            if (ndefRecord.data instanceof Uint8Array) {
+              return { ...ndefRecord, data: Array.from(ndefRecord.data) };
+            }
+            return ndefRecord;
+          }));
+        }))).flat(2);
+      } catch (error) {
+        setStatus(error.message || 'Could not prepare the NFC records.');
+        return;
+      }
+      setWriting(true);
+      setStatus('Hold the NFC tag against the back of the phone…');
+      try {
+        const result = await NativeNfc.write({ records: nativeRecords });
+        setStatus(`${result.count || nativeRecords.length} NDEF record${nativeRecords.length === 1 ? '' : 's'} written successfully.`);
+      } catch (error) {
+        setStatus(error.message || 'The NFC tag could not be written.');
+      } finally {
+        setWriting(false);
+      }
+      return;
+    }
     if (!window.isSecureContext) {
       setStatus('Direct NFC writing requires HTTPS. Open the POS website using its secure https:// address.');
       return;
@@ -382,6 +419,9 @@ export default function NfcTagWriter({ url, label = 'NFC tag', linkType = 'Websi
   };
 
   const stopReading = () => {
+    if (isAndroidNativeApp()) {
+      NativeNfc.stop().catch(() => {});
+    }
     readController.current?.abort();
     readController.current = null;
     setReading(false);
@@ -391,6 +431,24 @@ export default function NfcTagWriter({ url, label = 'NFC tag', linkType = 'Websi
   const readTag = async () => {
     setStatus('');
     setReadRecords([]);
+    if (isAndroidNativeApp()) {
+      setReading(true);
+      setStatus('Hold an NFC tag against the back of the phone…');
+      try {
+        const result = await NativeNfc.read();
+        const summaries = (result.records || []).map((record) => ({
+          type: record.type || 'Record',
+          value: record.value || 'No content',
+        }));
+        setReadRecords(summaries);
+        setStatus(summaries.length ? 'Tag read. Check the records below.' : 'Tag read, but it contains no NDEF records.');
+      } catch (error) {
+        setStatus(error.message || 'Could not read this NFC tag.');
+      } finally {
+        setReading(false);
+      }
+      return;
+    }
     if (!window.isSecureContext) {
       setStatus('NFC reading requires HTTPS. Open the POS website using its secure https:// address.');
       return;

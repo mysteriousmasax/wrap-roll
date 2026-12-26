@@ -51,7 +51,9 @@ export default function LoginPage() {
       };
       navigate(landingRoutes[role] || '/pos');
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to sign in. Please check your username and PIN/password.');
+      setError(err instanceof ApiError && err.status === 0
+        ? 'This device has no saved offline staff session. Connect to the internet, sign in once, then it can be reused offline.'
+        : err instanceof ApiError ? err.message : 'Unable to sign in. Please check your username and PIN/password.');
       setPassword('');
       setLocationStatus('');
     } finally {

@@ -1679,6 +1679,66 @@ button, input, select, textarea { max-width: 100%; }
   .pos-order-toggle { top: auto; right: 12px; bottom: 112px; z-index: 40; transform: none; border-radius: 9999px; }
 }
 
+/* Android staff experience */
+@media (max-width: 767px) {
+  .staff-mobile-nav {
+    position: fixed;
+    z-index: 70;
+    left: 10px;
+    right: 10px;
+    bottom: max(8px, env(safe-area-inset-bottom));
+    height: 68px;
+    display: grid;
+    grid-auto-columns: minmax(54px, 1fr);
+    grid-auto-flow: column;
+    align-items: center;
+    gap: 2px;
+    padding: 6px 7px;
+    border: 1px solid rgba(234, 223, 210, .92);
+    border-radius: 20px;
+    background: rgba(255, 253, 249, .96);
+    box-shadow: 0 10px 30px rgba(62, 39, 24, .18);
+    backdrop-filter: blur(14px);
+  }
+  .staff-mobile-nav-item {
+    min-width: 0;
+    min-height: 54px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    border-radius: 14px;
+    color: #75685e;
+    font-size: 10px;
+    font-weight: 800;
+  }
+  .staff-mobile-nav-item.is-active {
+    background: #e00000;
+    color: #fff;
+    box-shadow: 0 6px 14px rgba(224, 0, 0, .22);
+  }
+  .dashboard-shell:has(.staff-mobile-nav) .dashboard-main {
+    padding-bottom: calc(84px + env(safe-area-inset-bottom));
+  }
+  .staff-mobile-nav + .global-support-fab {
+    bottom: calc(86px + env(safe-area-inset-bottom));
+  }
+  .dashboard-main button,
+  .dashboard-main input,
+  .dashboard-main select,
+  .dashboard-main textarea {
+    min-height: 42px;
+  }
+  .dashboard-main .staff-card,
+  .dashboard-main [class*="rounded"][class*="border"] {
+    scroll-margin-bottom: 100px;
+  }
+  .staff-card {
+    width: 100%;
+  }
+}
+
 @media (max-width: 1100px) {
   .public-header {
     height: 76px;

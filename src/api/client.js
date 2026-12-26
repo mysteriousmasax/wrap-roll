@@ -1,4 +1,6 @@
-const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
+import { getApiBaseUrl } from '../config/runtime';
+
+const API_BASE = getApiBaseUrl();
 
 export class ApiError extends Error {
   constructor(message, status) {
@@ -11,30 +13,138 @@ function getToken() {
   return localStorage.getItem('wraproll_token');
 }
 
+const RESPONSE_CACHE_PREFIX = 'wraproll_api_cache:';
+const MUTATION_QUEUE_KEY = 'wraproll_mutation_queue';
+
+function getCacheKey(path) {
+  return `${RESPONSE_CACHE_PREFIX}${path}`;
+}
+
+function readCachedResponse(path) {
+  try {
+    const cached = localStorage.getItem(getCacheKey(path));
+    return cached ? JSON.parse(cached) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedResponse(path, data) {
+  try {
+    localStorage.setItem(getCacheKey(path), JSON.stringify(data));
+  } catch {
+    // The app can continue when storage is unavailable or full.
+  }
+}
+
 export function setToken(token) {
   if (token) localStorage.setItem('wraproll_token', token);
   else localStorage.removeItem('wraproll_token');
+}
+
+function readMutationQueue() {
+  try {
+    return JSON.parse(localStorage.getItem(MUTATION_QUEUE_KEY) || '[]');
+  } catch {
+    return [];
+  }
+}
+
+function writeMutationQueue(queue) {
+  try {
+    localStorage.setItem(MUTATION_QUEUE_KEY, JSON.stringify(queue));
+  } catch {
+    // Mutations remain in memory only when persistent storage is unavailable.
+  }
+}
+
+async function syncMutationQueue() {
+  if (!navigator.onLine) return;
+  const queue = readMutationQueue();
+  if (!queue.length) return;
+  const remaining = [];
+  for (const mutation of queue) {
+    try {
+      const response = await fetch(`${API_BASE}${mutation.path}`, {
+        method: mutation.method,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: getToken() ? `Bearer ${getToken()}` : '',
+        },
+        body: mutation.body,
+        cache: 'no-store',
+      });
+      if (!response.ok) remaining.push(mutation);
+    } catch {
+      remaining.push(mutation);
+      break;
+    }
+  }
+  writeMutationQueue(remaining);
+  if (queue.length !== remaining.length) {
+    window.dispatchEvent(new CustomEvent('offline-mutations-synced', {
+      detail: { synced: queue.length - remaining.length, remaining: remaining.length },
+    }));
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', syncMutationQueue);
+  syncMutationQueue();
 }
 
 export async function request(path, options = {}) {
   const token = getToken();
   const headers = { 'Content-Type': 'application/json', ...options.headers };
   if (token) headers.Authorization = `Bearer ${token}`;
+  const method = String(options.method || 'GET').toUpperCase();
+  const cacheable = method === 'GET';
 
   let res;
   try {
     res = await fetch(`${API_BASE}${path}`, { cache: 'no-store', ...options, headers });
-  } catch {
-    throw new ApiError('Network error — is the server running?', 0);
-  }
-
-  if (res.status === 401 && path !== '/auth/login' && path !== '/auth/logout' && !path.startsWith('/customers/public/')) {
-    setToken(null);
-    window.dispatchEvent(new Event('auth:logout'));
+  } catch (error) {
+    if (cacheable) {
+      const cached = readCachedResponse(path);
+      if (cached !== null) return cached;
+    }
+    if (!cacheable && path !== '/auth/login' && path !== '/auth/logout') {
+      const queue = readMutationQueue();
+      const queuedMutation = {
+        queueId: `mutation-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        path,
+        method,
+        body: typeof options.body === 'string' ? options.body : null,
+        createdAt: new Date().toISOString(),
+      };
+      queue.push(queuedMutation);
+      writeMutationQueue(queue);
+      window.dispatchEvent(new CustomEvent('offline-mutations-updated', { detail: { count: queue.length } }));
+      return {
+        queued: true,
+        offline: true,
+        queueId: queuedMutation.queueId,
+        message: 'Saved offline and queued for server synchronization.',
+      };
+    }
+    throw new ApiError('Offline — server connection unavailable.', 0);
   }
 
   const data = await res.json().catch(() => ({}));
+  if (cacheable && res.status === 401 && path !== '/auth/login') {
+    const cached = readCachedResponse(path);
+    if (cached !== null) return cached;
+  }
+  if (res.status === 401 && path !== '/auth/login' && path !== '/auth/logout' && !path.startsWith('/customers/public/')) {
+    setToken(null);
+    window.dispatchEvent(new CustomEvent('auth:session-expired'));
+  }
+  if (!res.ok && [502, 503, 504].includes(res.status) && cacheable) {
+    const cached = readCachedResponse(path);
+    if (cached !== null) return cached;
+  }
   if (!res.ok) throw new ApiError(data.error || res.statusText, res.status);
+  if (cacheable) writeCachedResponse(path, data);
   return data;
 }
 

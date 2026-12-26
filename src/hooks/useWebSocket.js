@@ -1,4 +1,5 @@
 import { useEffect, useRef, useCallback } from 'react';
+import { getWsUrl } from '../config/runtime';
 
 export function useWebSocket(onMessage) {
   const wsRef = useRef(null);
@@ -9,12 +10,12 @@ export function useWebSocket(onMessage) {
 
   const connect = useCallback(() => {
     if (closedManually.current) return;
+    if (!navigator.onLine) {
+      retryRef.current = setTimeout(connect, 5000);
+      return;
+    }
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    // In dev mode connect directly to the API server to avoid
-    // conflicts between Vite's HMR WebSocket and the /ws proxy.
-    const configuredUrl = import.meta.env.VITE_WS_URL;
-    const ws = new WebSocket(configuredUrl || `${protocol}//${import.meta.env.DEV ? 'localhost:3000' : window.location.host}/ws`);
+    const ws = new WebSocket(getWsUrl());
     wsRef.current = ws;
 
     ws.onmessage = (event) => {

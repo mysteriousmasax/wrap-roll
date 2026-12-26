@@ -3,7 +3,7 @@
   "appName": "Wrap & Roll POS",
   "webDir": "dist",
   "server": {
-    "url": "https://wrapandrolltz.com",
-    "cleartext": false
+    "androidScheme": "https",
+    "cleartext": true
   }
 }

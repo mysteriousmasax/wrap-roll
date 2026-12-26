@@ -10,7 +10,8 @@ import useSettingsStore from '../../store/useSettingsStore';
 import useAuthStore from '../../store/useAuthStore';
 import { isPageAllowedForUser } from '../../utils/roleAccess';
 import ChatInbox from '../kds/ChatInbox';
-import { MessageCircle } from 'lucide-react';
+import { MessageCircle, LayoutGrid, ClipboardList, ChefHat, Users, Bell } from 'lucide-react';
+import { NavLink } from 'react-router-dom';
 
 const pageTitles = {
   '/pos': 'POS Till',
@@ -49,6 +50,20 @@ export default function DashboardLayout() {
   const upsertOrder = useOrderStore((s) => s.upsertOrder);
   const fetchNotifications = useNotificationStore((s) => s.fetchNotifications);
   const currentUser = useAuthStore((s) => s.currentUser);
+  const staffRoute = [
+    '/staff-playbook',
+    '/management/people',
+    '/kds',
+    '/pos',
+    '/notifications',
+  ].includes(location.pathname);
+  const mobileNavItems = [
+    { path: '/staff-playbook', label: 'Shift', icon: ClipboardList, visible: isPageAllowedForUser(currentUser, '/staff-playbook') },
+    { path: '/kds', label: 'Kitchen', icon: ChefHat, visible: isPageAllowedForUser(currentUser, '/kds') },
+    { path: '/pos', label: 'POS', icon: LayoutGrid, visible: isPageAllowedForUser(currentUser, '/pos') },
+    { path: '/management/people', label: 'People', icon: Users, visible: isPageAllowedForUser(currentUser, '/management/people') },
+    { path: '/notifications', label: 'Alerts', icon: Bell, visible: isPageAllowedForUser(currentUser, '/notifications') },
+  ].filter((item) => item.visible);
 
   useEffect(() => {
     if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
@@ -151,6 +166,16 @@ export default function DashboardLayout() {
           <p className="mt-1 text-sm font-bold text-surface-on">{liveNotice.title}</p>
           <p className="mt-1 text-xs text-surface-on-variant">{liveNotice.message}</p>
         </button>
+      )}
+      {staffRoute && mobileNavItems.length > 1 && (
+        <nav className="staff-mobile-nav md:hidden" aria-label="Staff navigation">
+          {mobileNavItems.slice(0, 5).map(({ path, label, icon: Icon }) => (
+            <NavLink key={path} to={path} className={({ isActive }) => `staff-mobile-nav-item${isActive ? ' is-active' : ''}`}>
+              <Icon size={20} strokeWidth={2.2} />
+              <span>{label}</span>
+            </NavLink>
+          ))}
+        </nav>
       )}
     </div>
   );

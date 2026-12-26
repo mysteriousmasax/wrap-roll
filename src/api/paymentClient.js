@@ -3,7 +3,9 @@
  * Handles payment processing with secure Pesapal integration
  */
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api';
+import { getApiBaseUrl } from '../config/runtime';
+
+const API_BASE_URL = getApiBaseUrl();
 
 class PaymentClient {
   /**

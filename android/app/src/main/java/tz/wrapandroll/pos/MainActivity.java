@@ -7,6 +7,7 @@ public class MainActivity extends BridgeActivity {
 	@Override
 	public void onCreate(Bundle savedInstanceState) {
 		registerPlugin(ThermalPrinterPlugin.class);
+		registerPlugin(NfcPlugin.class);
 		super.onCreate(savedInstanceState);
 	}
 }
