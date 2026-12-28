@@ -622,7 +622,7 @@ export default function StaffPlaybookPage() {
 
               <Card className="min-w-0 p-4 sm:p-5">
                 <h2 className="mb-3 font-display font-bold">Payment reconciliation · TZS</h2>
-                <p className="mb-3 text-xs text-surface-on-variant">Expected tender totals load separately by channel from settled POS payments assigned to this shift's selling staff, including split table-tab payments. Staff assigned a Full Day shift reconcile in the separate Full-day handover. Enter actual cash, Lipa Namba, NFC, card, bank-transfer, and other amounts counted or confirmed. Two staff members count independently; each count stays hidden until both are submitted, and mismatches are logged without blocking the next shift.</p>
+                <p className="mb-3 text-xs text-surface-on-variant">Expected tender totals load separately by channel from settled POS payments assigned to this shift's selling staff, including split table-tab payments. Staff assigned a Full Day shift reconcile in the separate Full-day handover. Every staff member on this shift can submit an independent count for cash, Lipa Namba, NFC, card, bank transfer, and other tenders. Counts stay private to each staff member until submitted; mismatches are logged without blocking the next shift.</p>
                 {Object.entries(handover.reconciliation || {}).some(([key, row]) => key !== 'cashFloat' && row.actual !== '' && Number(row.actual) < Number(row.expected || 0)) && (
                   <div role="alert" className="mb-3 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
                     <ShieldAlert size={15} className="mt-0.5 shrink-0" />
@@ -634,9 +634,9 @@ export default function StaffPlaybookPage() {
                     const expected = Number(row.expected) || 0;
                     const actual = Number(row.actual) || 0;
                     const label = paymentChannelLabels[key] || key.replace(/([A-Z])/g, ' $1');
-                    const status = row.countStatus === 'matched' ? 'Matched by 2 staff'
+                    const status = row.countStatus === 'matched' ? `Matched by ${row.staffCount} staff`
                       : row.countStatus === 'pending-discrepancy' ? 'Mismatch pending'
-                        : row.countStatus === 'awaiting-second-staff' ? 'Waiting for second count'
+                        : row.countStatus === 'awaiting-second-staff' ? 'Waiting for another staff count'
                           : 'Awaiting counts';
                     return <article key={key} className="rounded-lg border border-outline-variant bg-white p-3">
                       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -691,9 +691,9 @@ export default function StaffPlaybookPage() {
                             <td className="py-2"><input aria-label={`Reconciliation notes for ${key}`} value={row.notes || ''} disabled={!row.canSubmitCount} onChange={(event) => updateReconciliation(key, 'notes', event.target.value)} className="input-field min-w-36 disabled:cursor-not-allowed disabled:opacity-70" placeholder="Notes / variance reason" /></td>
                             <td className="py-2">
                               <div className={`font-semibold ${row.countStatus === 'matched' ? 'text-green-700' : row.countStatus === 'pending-discrepancy' ? 'text-red-700' : 'text-surface-on-variant'}`}>
-                                {row.countStatus === 'matched' ? 'Matched by 2 staff'
+                                {row.countStatus === 'matched' ? `Matched by ${row.staffCount} staff`
                                   : row.countStatus === 'pending-discrepancy' ? 'Mismatch pending'
-                                    : row.countStatus === 'awaiting-second-staff' ? 'Waiting for second count'
+                                    : row.countStatus === 'awaiting-second-staff' ? 'Waiting for another staff count'
                                       : 'Awaiting counts'}
                               </div>
                               {row.countStatus === 'awaiting-second-staff' && (

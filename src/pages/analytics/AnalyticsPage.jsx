@@ -721,7 +721,7 @@ export default function AnalyticsPage() {
                     <h3 className="mt-1 font-display text-lg font-bold text-[#1f1d1b]">{shift === 'full_day' ? 'Full-day Handover' : `${shift === 'morning' ? 'Morning' : 'Evening'} Handover`}</h3>
                   </div>
                   <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${isSaved ? 'bg-[#f0f9f3] text-[#227653]' : 'bg-[#fbf6ee] text-[#746e67]'}`}>
-                    {shiftSummaryLoading ? 'Loading' : isSaved ? `Saved by ${handover.created_by || handover.manager_out || 'staff'}` : 'Not submitted'}
+                    {shiftSummaryLoading ? 'Loading' : isSaved ? `Saved by ${handover.created_by || handover.manager_out || 'staff'}${staffCountIds.length ? ` · ${staffCountIds.length} staff counted` : ''}` : 'Not submitted'}
                   </span>
                 </div>
 

@@ -96,6 +96,57 @@ test('new stock and cash-float counts persist through a shift close', async () =
         .get(date, userId).actual,
       72500
     );
+
+    const secondUserId = Number(db.prepare('INSERT INTO users (name, role, pin, avatar) VALUES (?, ?, ?, ?)')
+      .run('Second Staff', 'foh', '9011', '').lastInsertRowid);
+    const thirdUserId = Number(db.prepare('INSERT INTO users (name, role, pin, avatar) VALUES (?, ?, ?, ?)')
+      .run('Third Staff', 'kitchen', '9012', '').lastInsertRowid);
+    const staffHandoverBody = {
+      ...handoverBody,
+      inventoryCounts: [{
+        item: item.name,
+        inventoryId: item.id,
+        unit: item.unit,
+        opening: '',
+        added: '',
+        closing: '',
+      }],
+      reconciliation: {
+        cashFloat: { expected: 100000, actual: 72500, notes: 'Independently counted' },
+      },
+    };
+    for (const [staffId, staffName] of [[secondUserId, 'Second Staff'], [thirdUserId, 'Third Staff']]) {
+      const staffToken = signToken({
+        id: staffId,
+        name: staffName,
+        role: db.prepare('SELECT role FROM users WHERE id = ?').get(staffId).role,
+      });
+      if (staffId === thirdUserId) {
+        const thirdStaffHandover = await fetch(handoverUrl, {
+          headers: { Authorization: `Bearer ${staffToken}` },
+        });
+        const thirdStaffHandoverData = await thirdStaffHandover.json();
+        assert.equal(thirdStaffHandoverData.reconciliation.cashFloat.staffCount, 2);
+        assert.equal(thirdStaffHandoverData.reconciliation.cashFloat.canSubmitCount, true);
+      }
+      const staffSaveResponse = await fetch(`${baseUrl}/business/shift-handover`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${staffToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(staffHandoverBody),
+      });
+      assert.equal(staffSaveResponse.status, 200);
+    }
+
+    const multiStaffHandover = await (await fetch(handoverUrl, { headers })).json();
+    assert.equal(multiStaffHandover.reconciliation.cashFloat.staffCount, 3);
+    assert.equal(multiStaffHandover.reconciliation.cashFloat.countStatus, 'matched');
+    assert.equal(multiStaffHandover.reconciliation.cashFloat.countEntries.length, 3);
+    assert.equal(
+      db.prepare(`SELECT COUNT(*) AS count FROM shift_payment_reconciliation_counts
+        WHERE shift_date = ? AND shift = 'morning' AND channel = 'cashFloat'`)
+        .get(date).count,
+      3
+    );
   } finally {
     if (server) await new Promise((resolve) => server.close(resolve));
     db?.close();
